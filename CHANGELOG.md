@@ -23,13 +23,20 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-10-24
+
 In short: the fixes from a full review of 0.11.0. The DMC can no longer hang when a display changes while it is
 captured, a DU never gets a second picture while it draws one, and moved tiles and restarted DUs get their picture
 again instead of staying black. Updates, the request guard and the diagnostics zip are stricter; viewers on phones
 and the Pi cost no threads and end with the DMC. **[DU firmware]** A DU that hangs while its display starts restarts
 instead of staying deaf, a new host's first message is never read as the rest of an old one, and what one boot hands
 to the next (crash and boot counts, "rolled back") can no longer be misread by another image. Dead code is gone,
-among it the firmware's bench diagnostics and four old scripts.
+among it the firmware's bench diagnostics and four old scripts. Tested before release: DU2 updated over USB, confirmed
+itself after its first minute and came back from a restart by command without a false "rolled back"; MSFS 2024 with
+the FSLabs A321 (all six pop-outs, the ECAMs and the FO ND on the retry once the aircraft was up; the capture rate of
+a display a DU showed changed eight times in 14 s with every answer within 70 ms; the sim closed with the DMC
+answering within 189 ms throughout); both DUs answered a new DMC session in the second they connected. After
+updating: the DUs update over USB as usual.
 
 ### Fixed
 - The DMC could hang when a display's settings changed while it was captured (the same lock order as the hang fixed
