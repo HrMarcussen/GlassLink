@@ -41,8 +41,7 @@ It is not covered by GlassLink's licence. A user may replace it with the one fro
 
 ## Used by the measuring tools and the Pi viewer (installed with pip, not distributed)
 
-psutil (BSD 3-clause), NumPy (BSD 3-clause), simplejpeg (BSD 2-clause), websockets (BSD 3-clause), pygame (LGPL 2.1),
-Python-SimConnect (AGPL 3.0; only `tools/sim_fps.py` uses it, a separate tool that is never part of a release).
+psutil (BSD 3-clause), NumPy (BSD 3-clause), simplejpeg (BSD 2-clause), websockets (BSD 3-clause), pygame (LGPL 2.1).
 
 ## Licence texts
 

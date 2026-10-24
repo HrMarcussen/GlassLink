@@ -23,7 +23,7 @@ jobs:
   firmware:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           fetch-depth: 0            # git describe for the build id
           persist-credentials: false
@@ -38,7 +38,7 @@ jobs:
           command: >-
             idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.release" build &&
             idf.py -B build-p4v3 -D SDKCONFIG=build-p4v3/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.release;sdkconfig.p4v3" build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
           name: firmware
           # the app, and what the DMC's "Set up a new board" writes with it (bootloader, partition table, boot selection)
@@ -66,7 +66,7 @@ jobs:
       REF_TYPE: ${{ github.ref_type }}
       REF_NAME: ${{ github.ref_name }}   # through the environment, never pasted into a script: a tag name may hold quotes
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false   # nothing here pushes; the release is published with gh and its own token
@@ -79,13 +79,21 @@ jobs:
               throw "tag $env:REF_NAME but VERSION says $v"
           }
           "version=$v" >> $env:GITHUB_OUTPUT
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68   # v6.0.0
         with:
           dotnet-version: 10.0.x
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           name: firmware
           path: firmware                # firmware/build and firmware/build-p4v3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: '3.13'        # esptool's dependencies need 3.11 or later
+      - name: Install esptool (pinned, with hashes)
+        shell: pwsh
+        # Its own step, before the one that holds the signing key: nothing installed here ever sees FIRMWARE_SIGNING_KEY.
+        # Every package and every file hash is fixed in .github/requirements-esptool.txt; pip refuses anything else.
+        run: python -m pip install --disable-pip-version-check --quiet --require-hashes -r .github/requirements-esptool.txt
       - name: Sign the DU firmware
         shell: pwsh
         env:
@@ -98,7 +106,6 @@ jobs:
               Write-Output "::warning title=DU firmware not signed::no FIRMWARE_SIGNING_KEY in this run: DUs running a release would refuse this image"
               exit 0
           }
-          python -m pip install --disable-pip-version-check --quiet esptool==4.12.0
           $key = Join-Path $env:RUNNER_TEMP 'firmware-key.pem'
           [IO.File]::WriteAllText($key, $env:FIRMWARE_SIGNING_KEY)
           $images = 'firmware/build/glasslink_du.bin', 'firmware/build-p4v3/glasslink_du.bin'
@@ -116,7 +123,7 @@ jobs:
               Move-Item -Force "$image.signed" $image
           }
       - name: SimConnect.dll from build-deps
-        uses: HrMarcussen/release-tools/actions/fetch-deps@v1
+        uses: HrMarcussen/release-tools/actions/fetch-deps@e0d760c95fcdb6cafaf093804ca5a4a1c3d0454c   # v1.0.1
         with:
           token: ${{ secrets.BUILD_DEPS_TOKEN }}
           folder: GlassLink
@@ -132,7 +139,7 @@ jobs:
         shell: pwsh
         run: ./tools/build-release.ps1 -Stage publish -Strict:($env:REF_TYPE -eq 'tag')   # a tag's release must have SimConnect.dll and the firmware
       - name: Sign GlassLink.exe
-        uses: HrMarcussen/release-tools/actions/sign@v1
+        uses: HrMarcussen/release-tools/actions/sign@e0d760c95fcdb6cafaf093804ca5a4a1c3d0454c   # v1.0.1
         with:
           files: dist/GlassLink-${{ steps.version.outputs.version }}/GlassLink.exe
           method: ${{ vars.SIGN_METHOD || 'none' }}
@@ -145,13 +152,13 @@ jobs:
           Copy-Item firmware/build/glasslink_du.bin "dist/glasslink_du-${{ steps.version.outputs.version }}.bin"
           Copy-Item firmware/build-p4v3/glasslink_du.bin "dist/glasslink_du-p4v3-${{ steps.version.outputs.version }}.bin"
       - name: Sign the installer
-        uses: HrMarcussen/release-tools/actions/sign@v1
+        uses: HrMarcussen/release-tools/actions/sign@e0d760c95fcdb6cafaf093804ca5a4a1c3d0454c   # v1.0.1
         with:
           files: dist/GlassLink-${{ steps.version.outputs.version }}-setup.exe
           method: ${{ vars.SIGN_METHOD || 'none' }}
           certum-user: ${{ secrets.CERTUM_USER }}
           certum-otp-secret: ${{ secrets.CERTUM_OTP_SECRET }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
           name: GlassLink-${{ steps.version.outputs.version }}
           path: |
@@ -163,11 +170,11 @@ jobs:
           retention-days: 7         # a dry run's files; a tag's are kept by the release
       - id: notes
         if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
-        uses: HrMarcussen/release-tools/actions/changelog-notes@v1
+        uses: HrMarcussen/release-tools/actions/changelog-notes@e0d760c95fcdb6cafaf093804ca5a4a1c3d0454c   # v1.0.1
         with:
           version: ${{ steps.version.outputs.version }}
       - if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
-        uses: HrMarcussen/release-tools/actions/publish-release@v1
+        uses: HrMarcussen/release-tools/actions/publish-release@e0d760c95fcdb6cafaf093804ca5a4a1c3d0454c   # v1.0.1
         with:
           tag: ${{ github.ref_name }}
           title: GlassLink ${{ steps.version.outputs.version }}
@@ -177,3 +184,33 @@ jobs:
             dist/GlassLink-${{ steps.version.outputs.version }}-win-x64.zip
             dist/glasslink_du-${{ steps.version.outputs.version }}.bin
             dist/glasslink_du-p4v3-${{ steps.version.outputs.version }}.bin
+      - name: The published release has its checksums
+        if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # SHA256SUMS.txt is made inside the publish action, and an installed DMC installs no update without it. Check that
+          # the release has it, that it lists the installer, the zip and both firmware images, and that the hashes are those
+          # of the files built here. The release is already public when this fails: fix the cause and re-run the job.
+          $assets = @(gh release view $env:TAG --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE) { throw "gh release view $env:TAG failed" }
+          if ($assets -notcontains 'SHA256SUMS.txt') { throw "release $env:TAG has no SHA256SUMS.txt (assets: $($assets -join ', '))" }
+          $dir = Join-Path $env:RUNNER_TEMP 'published-sums'
+          gh release download $env:TAG --pattern SHA256SUMS.txt --dir $dir --clobber
+          if ($LASTEXITCODE) { throw 'downloading SHA256SUMS.txt failed' }
+          $listed = @{}
+          foreach ($line in Get-Content (Join-Path $dir 'SHA256SUMS.txt')) {
+              if ($line -match '^([0-9a-f]{64}) [ *](.+)$') { $listed[$Matches[2]] = $Matches[1] }
+          }
+          $v = $env:VERSION
+          foreach ($name in "GlassLink-$v-setup.exe", "GlassLink-$v-win-x64.zip", "glasslink_du-$v.bin", "glasslink_du-p4v3-$v.bin") {
+              if ($assets -notcontains $name) { throw "release $env:TAG has no asset $name" }
+              if (-not $listed.ContainsKey($name)) { throw "SHA256SUMS.txt does not list $name" }
+              $built = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower()
+              if ($listed[$name] -ne $built) { throw "SHA256SUMS.txt lists another hash for $name than the file built here" }
+          }
+          Write-Output 'SHA256SUMS.txt lists the installer, the zip and both firmware images'

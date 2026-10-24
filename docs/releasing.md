@@ -12,8 +12,13 @@ The shared steps come from [release-tools](https://github.com/HrMarcussen/releas
    builds the DMC and the installer, signs GlassLink.exe and the installer, and publishes the GitHub Release with:
    - `GlassLink-x.y.z-setup.exe`, the installer
    - `GlassLink-x.y.z-win-x64.zip`, the same without an installer
-   - `glasslink_du-x.y.z.bin`, the DU firmware (the installer contains it too)
+   - `glasslink_du-x.y.z.bin`, the DU firmware for ESP32-P4 v1.x chips (the installer contains it too)
+   - `glasslink_du-p4v3-x.y.z.bin`, the same for v3.x chips (#82; the installer contains it too)
    - `SHA256SUMS.txt`, and the changelog section as the notes
+
+   The last step of the run checks the published release: it must have `SHA256SUMS.txt`, listing the four files above
+   with the hashes of the files that were built. The run fails otherwise (the release is public by then: fix the cause and
+   re-run the job).
 5. Installed DMCs see the release within six hours (or at once with Check now on the System tab) and offer
    **Install update**. They look at the latest *published* release: drafts and pre-releases are not offered. An
    update needs the `-setup.exe` and `SHA256SUMS.txt` assets, which the workflow always publishes.
@@ -31,6 +36,18 @@ run stops instead (`build-release.ps1 -Strict`), as it does without the firmware
 | Environment `release` with a required reviewer | Settings, Environments | nothing is signed or published without an approval |
 | Environment secret `FIRMWARE_SIGNING_KEY` in `release`, and `firmware/signing-key.pub.pem` committed | run `tools\new-firmware-key.ps1` once: it makes the key outside the repository and writes the public half; paste the private key file's whole text as the secret, keep a copy in a password manager, delete the file | signs the DU firmware; a DU running a release installs only updates signed with it, for good, so the key is never replaced. A tag's run stops without it; the workflow checks the signature against the public key |
 | Environment secrets `CERTUM_USER`, `CERTUM_OTP_SECRET`; variable `SIGN_METHOD` = `certum-simplysign` | the `release` environment; Settings, Variables | code signing (Certum Open Source certificate, SimplySign cloud). Until then releases are unsigned and the run says so |
+
+## What the workflows pin
+
+- Every action in `release.yml` and `ci.yml` is pinned to a full commit SHA with its version in a comment (including
+  `HrMarcussen/release-tools`, whose steps handle the signing secrets). To move one, take the commit its new tag points
+  to (`gh api repos/<owner>/<name>/git/ref/tags/<tag>`; an annotated tag first needs its object dereferenced to the
+  commit) and change the SHA and the comment together.
+- esptool (it signs the DU firmware) is installed by its own step, before the one that holds `FIRMWARE_SIGNING_KEY`, from
+  `.github/requirements-esptool.txt`: exact versions of esptool and every package it needs, each with the SHA-256 of all
+  of its files, installed with `pip install --require-hashes`. The file says how to make it again for another esptool.
+- CI checks that `firmware/sdkconfig.release` still holds `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y` and
+  `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y`, the two lines that make a released DU take signed updates only.
 
 ## SimConnect.dll
 

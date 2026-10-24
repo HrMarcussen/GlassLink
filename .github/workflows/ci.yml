@@ -23,7 +23,7 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       firmware: ${{ steps.filter.outputs.firmware }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d   # v4.0.3
@@ -50,11 +50,11 @@ jobs:
     if: needs.changes.outputs.dotnet == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           fetch-depth: 0            # git describe for the build id
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68   # v6.0.0
         with:
           dotnet-version: 10.0.x
       - name: Build
@@ -67,10 +67,10 @@ jobs:
     if: needs.changes.outputs.python == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
         with:
           python-version: '3.13'
       - name: Compile
@@ -81,10 +81,20 @@ jobs:
     if: needs.changes.outputs.firmware == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Release settings still make a DU take signed updates only
+        run: |
+          # Released firmware is built with sdkconfig.release; without these two lines a release would install any image
+          # sent over USB. (Building the release configuration here is not done: the release workflow does that.)
+          for key in CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT; do
+            if ! grep -qE "^${key}=y[[:space:]]*$" firmware/sdkconfig.release; then
+              echo "::error file=firmware/sdkconfig.release::${key}=y is missing: a release would take unsigned firmware"
+              exit 1
+            fi
+          done
       - name: Build (ESP-IDF 5.5.5, ESP32-P4 v1.x and v3.x)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d   # v1 (its branch, 8 Nov 2024)
         with:

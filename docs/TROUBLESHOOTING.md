@@ -29,9 +29,11 @@ same as on High, while the sim itself ran noticeably faster. Medium is fine as l
 40 fps; on Low, or with a slow sim, expect fewer. Most airliner add-ons draw their displays at about 20 Hz anyway (the Fenix does), so more than that
 never reaches a DU.
 
-**Always measure with the sim window in focus.** `tools/sim_fps.py` prints the sim's frame rate, a pop-out's frame
-rate and the window in front, side by side. `tools/content_fps.py` shows how many of those frames actually differ,
-which is what a DU displays; it needs a moving aircraft.
+**Always measure with the sim window in focus.** The DMC's status page shows the sim's own frame rate (System tab,
+"Simulator": "connected · 47 frames a second") and each pop-out's rate (Displays tab: "in use · 19 fps"). Compare the
+two. The bench tool prints the sim's rate once a second too: `GlassLink.Bench sim` (see
+[dotnet/README.md](../dotnet/README.md)). `tools/content_fps.py` shows how many of the frames actually differ, which is
+what a DU displays; it needs a moving aircraft.
 
 ## A DU shows fewer than 20 pictures a second: "shows N fps" on the status page
 
@@ -42,7 +44,7 @@ it draws them". Unlike a slow source, the sim delivers enough; the DU is the lim
 to the monitor, so a large picture that has to be copied into place is the slowest case.
 
 **What to do.** Update the DU if the status page offers it (from 0.6.0 several displays on one DU go as one picture,
-twice as fast in 1080p). Make the display's picture smaller (its size on the Displays tab), put fewer displays on
+twice as fast in 1080p). Make the display's picture smaller (its "Size (px)" on the Setup tab), put fewer displays on
 that DU, or use a lower HDMI mode if the screen allows it.
 
 ## The displays are not popped out and the brightness knobs do nothing: SimConnect not available
@@ -110,3 +112,12 @@ sim PC use `http://localhost:8765/` (the tray menu does).
 
 Windows remembers a USB device's name. Remove the device once in Device Manager (with the DU plugged in) and plug it
 in again.
+
+## After uninstalling, the sim tries to start GlassLink, or Windows does at sign-in
+
+The uninstaller takes GlassLink out of the sim's exe.xml and out of "start at sign-in" for the Windows account it runs
+as. When Windows asked for another account's administrator password to uninstall, that is the other account, and your
+own keeps both entries.
+
+**What to do.** Before uninstalling, switch off "Start and stop with the simulator" and "Start with Windows" in the
+tray menu. Afterwards: install GlassLink again, switch both off, and uninstall from your own account.

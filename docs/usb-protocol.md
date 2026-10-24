@@ -15,18 +15,17 @@ The WebSocket path (`/ws/<name>`) is unchanged and stays available for browsers,
 | Vendor / product id | Espressif VID `0x303A` with a PID requested from Espressif's public PID pool for this project; until granted, the development PID `0x303A:0x4001` is used. Both are handled by the server. |
 | Manufacturer string | `GlassLink` |
 | Product string | `GlassLink DU` |
-| Serial string | 24 hex characters (Windows exposes at most 31 characters of a USB string descriptor): a random id generated on first boot and stored in NVS. This is the module's identity. It never changes and is what the app assigns a cockpit display to. |
-| Interface 0 | vendor specific (class `0xFF`, subclass `0x00`, protocol `0x00`), one bulk IN and one bulk OUT endpoint, 512-byte packets |
+| Serial string | 24 hex characters (Windows exposes at most 31 characters of a USB string descriptor), derived from the chip's factory MAC (the first 12 bytes of an MD5 over a fixed text and the MAC; #24) and stored in NVS, so erasing NVS gives the same serial back. A random id is made only if the chip has no readable MAC. A unit that was first started before #24 keeps the random id it stored then. This is the module's identity. It does not change and is what the app assigns a cockpit display to. |
+| Interface 0 | vendor specific (class `0xFF`, subclass `0x00`, protocol `0x00`), one bulk IN and one bulk OUT endpoint, 512-byte packets. It is the only interface: the module shows up as exactly one device, and its debug output goes in LOG messages and over the NANO's USB-C serial port |
 | Driver binding | Microsoft OS 2.0 descriptors (BOS + compatible id `WINUSB` + DeviceInterfaceGUID `{B7E8A4C2-6F0D-4E21-9C3A-5D2F1E8B7A60}`) so Windows 8.1+ binds `WinUSB.sys` automatically. Verified 14 Sept 2026. The descriptor set must not use configuration/function subset headers on this single-function device, and `bcdDevice` must change whenever the descriptors change because Windows caches the result per VID/PID/bcdDevice. |
-| Optional interface 1 | CDC-ACM debug console (development builds only; removed in release firmware so the module shows up as exactly one device) |
 
 A module with blank firmware enumerates, reports its serial, shows a "not assigned" test screen on the panel
 (module serial, firmware version, USB status) and waits. The assignment lives on the PC:
 
 ```json
 "modules": {
-  "3f9c2b8d4e1a4c7f9d2a6b1e8c5f0a34": { "display": "pfd", "brightness": 100 },
-  "a1b2c3d4e5f60718293a4b5c6d7e8f90": { "display": "nd",  "brightness": 100 }
+  "3f9c2b8d4e1a4c7f9d2a6b1e": { "display": "pfd", "brightness": 100 },
+  "a1b2c3d4e5f60718293a4b5c": { "display": "nd",  "brightness": 100 }
 }
 ```
 
@@ -143,8 +142,8 @@ plain NANO never gets an unexpected output; NVS `carrier` overrides that on the 
   the sim connects until the rule knows the aircraft's state. Otherwise the DMC says on: no sim (the DU shows
   "<display> · waiting for the sim" or "Not assigned"), and an aircraft without a rule (nothing could ever turn it
   on).
-- What the DU does: a black DU is never a mystery, so it powers the panel for its own status screens (Thomas, 11
-  Oct 2026, through the Electronics session):
+- What the DU does: a black DU is never a mystery, so it powers the panel for its own status screens (decided 11
+  Oct 2026):
 
   | Situation | Panel |
   |---|---|
@@ -160,8 +159,9 @@ plain NANO never gets an unexpected output; NVS `carrier` overrides that on the 
   - Off: a black picture and the backlight to its minimum first, then the 12 V off about 100 ms later (the nearest
     to the panel's own power-down order). On: the 12 V on; pictures simply keep coming (the panel shows them about
     2 s later). The DU keeps taking and drawing pictures while off, so the right one is there when it comes on.
-- `0x0D SET_DIMMING` (host -> DU), arg 0 = pixels (the default at every boot), 1 = backlight. Sent after INFO and when
-  it changes, only to a DU whose `caps` contain `backlight`. The DMC sends 1 only for an aircraft whose profile asks
+- `0x0D SET_DIMMING` (host -> DU), arg 0 = pixels (the default at every boot), 1 = backlight. **Reserved for #66 and
+  not sent yet** (no DU says `backlight`; firmware 0.11 answers a 1 with a LOG line and keeps dimming the pixels).
+  Meant to be sent after INFO and when it changes, only to a DU whose `caps` contain `backlight`. The DMC sends 1 only for an aircraft whose profile asks
   for it (tested profiles only; GlassLink's default stays pixel dimming). With 1, `SET_BRIGHTNESS` drives the PWM;
   below the backlight's minimum (this scaler's backlight 0 is dim, not dark) the DU dims the pixels as well. Whether
   VR_ADC drives the backlight at all is still to be proven on the bench (test B1), and the P4 cannot see whether the
@@ -170,8 +170,9 @@ plain NANO never gets an unexpected output; NVS `carrier` overrides that on the 
   `"host_no_dmc"`, `"dmc_on"` or `"dmc_off"` (so the status page can say why a DU is dark), `"panel_seen": true |
   false` (the scaler answers on I2C, EDID at
   0x50: a check of the switch, given 5 s after switching on; it shows power, not a lit picture, since the scaler's
-  own soft-off still answers), `"dimming": "pixels" | "backlight"`, and `caps` with `panel_power` and `backlight`.
-  The keys are absent on a DU without a carrier.
+  own soft-off still answers), and `caps` with `panel_power`. The keys are absent on a DU without a carrier.
+  Reserved for #66 and **not sent yet**: `"dimming": "pixels" | "backlight"` in INFO and STATS, and `backlight` in
+  `caps`. The firmware sends only `panel_power`, `panel_why` and `panel_seen`.
 
 ## 7. Sizes and rates
 

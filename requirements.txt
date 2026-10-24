@@ -4,4 +4,3 @@ numpy>=1.26             # measure_latency
 simplejpeg>=1.7         # measure_latency, pi/viewer.py
 websockets>=12          # measure_latency, pi/viewer.py
 pygame>=2.5             # test_pattern, pi/viewer.py
-SimConnect>=0.4.26      # sim_fps (the sim's own frame rate); AGPL, a separate tool that is never shipped

@@ -23,6 +23,116 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 
 ## [Unreleased]
 
+In short: the fixes from a full review of 0.11.0. The DMC can no longer hang when a display changes while it is
+captured, a DU never gets a second picture while it draws one, and moved tiles and restarted DUs get their picture
+again instead of staying black. Updates, the request guard and the diagnostics zip are stricter; viewers on phones
+and the Pi cost no threads and end with the DMC. **[DU firmware]** A DU that hangs while its display starts restarts
+instead of staying deaf, a new host's first message is never read as the rest of an old one, and what one boot hands
+to the next (crash and boot counts, "rolled back") can no longer be misread by another image. Dead code is gone,
+among it the firmware's bench diagnostics and four old scripts.
+
+### Fixed
+- The DMC could hang when a display's settings changed while it was captured (the same lock order as the hang fixed
+  in 0.11.0): a capture is now closed outside the display list's lock, and the list is read without one. Closing a
+  capture waits at most 5 s for a look at its window that hangs (sizing a pop-out the sim does not answer for), and
+  windows are sized and moved without waiting for the sim. A capture that throws while it is closed no longer ends
+  the DMC, and a new capture starts a second after a stopped one, not in the same look.
+- A DU could get a second picture while it was drawing one: the DU answers INFO with a READY, so the status page's
+  "info" and the check of an image that has not confirmed itself put two pictures on their way. INFO is now asked
+  only when no picture is in flight.
+- A tile that moved or changed size stayed black until its display changed; so did every tile after the DU
+  restarted under the same link, came back from "waiting for the sim", or after a failed update (whose layout the
+  DU had not taken). The newest picture of each goes again, and a failed update sends the layout again.
+- A DU's layout and the displays on its tiles change in one step, so no picture goes to a tile meant for another
+  display. A DU whose tiles all lie outside its screen no longer keeps showing its earlier single display, and a
+  tile position near the integer limit no longer wraps round to one that seems to fit.
+- The goodbye when the DMC quits is now the last thing a DU hears: a picture sent after it lit an integrated DU's
+  panel again.
+- A DU that reports a panel size outside 16..4096 is not believed (the band's canvas is made from it), and an error
+  in what the DMC does after a DU's INFO no longer drops the DU's link.
+- Set up a board takes files only from inside its flash set's folder (a folder whose name merely starts the same
+  was accepted).
+- An update the setup program of which Windows refuses to start (an antivirus, a policy) says why, and Install can be
+  pressed again; it stayed at "starting".
+- A PC whose name is longer than 15 characters was refused by the status page under its full name and kept that
+  name in the diagnostics; both now know the DNS host name too.
+- The diagnostics zip also blanks e-mail addresses, the IPv6 addresses of other devices and a profile folder with a
+  space in its name. A one-word DNS suffix ("lan") is blanked only as part of a host name, and a user name of fewer
+  than five letters only in paths: as words they mangled the logs ("flight p<domain>").
+- Viewers (phones, the Pi) waited for pictures on a pool thread each, so a few of them could slow every request; they
+  now wait without one. They end when the DMC stops instead of holding the stop up for 5 s, and a viewer whose device
+  left the network is dropped within 30 s instead of keeping its display at full rate.
+- Quitting, an update or a stop with the sim while Set up a board writes a board left it half-written. `--quit`
+  (and so the setup program) and Install update are refused meanwhile with the reason; the tray's Quit and a stop with
+  the sim wait for the board (at most 2 minutes).
+- A change the DMC could not save (config.json locked by an editor) answered an empty error 500; it now says why,
+  also for the pop-out settings and Learn. A request body sent in chunks was read as empty.
+- The DMC no longer fails to start when Windows does not let it set its priority or CPUs (a job object, a policy):
+  it runs as it was started and says so on the status page.
+- Learn: the user's view comes back after the sim's menu is closed, as after a pop-out (a restore sent into the menu
+  is lost), and stays in an outside view the user chose. Cancel, the sim's menu and leaving the cockpit stop the camera
+  settling at once.
+- The automatic pop-out aims its click again just before the button goes down and calls the click off if the mouse
+  was moved meanwhile or the sim's menu opened (0.7 s passed between aiming and clicking).
+- X-Plane: a read of the ToLiss DU brightness that fails (X-Plane busy, the web API stalling) keeps the last value;
+  it switched the panels off.
+- Without SimConnect.dll (a checkout without the MSFS SDK) the DMC said so every 3 s for ever; now once, and it
+  looks again once a minute.
+- A close message is never sent to a window whose process cannot be read, or to one of class X-System: X-Plane quits
+  on a close message to any of its windows.
+- An idle display (nobody shows it) now asks Windows for four frames a second instead of the full rate it then skipped.
+- A band (several displays as one picture) that stops while it encodes no longer frees its encoder under it.
+- Status page: a request that gets no answer ends after 5 s (30 s for the update check) instead of freezing the page;
+  "DMC not reachable" means just that, a part of the page that cannot be drawn no longer blanks the rest; values from
+  the configuration and from the DUs are escaped everywhere; the tab in a link is one of the four tabs. The raw
+  JSON links are left out in the DMC's own window, which has no way back.
+- Viewer page: hidden and shown again during a reconnect it opened a second socket.
+- `tools/du_cycle_test.py` puts the DU's display back when it ends, also after an error.
+- **[DU firmware]** A DU whose display start hangs (the LT8912B bridge not answering on I2C, the DSI PLL not locking)
+  restarted only by power: the I2C transfers now time out after 1 s (the DU runs without a display), and the task
+  watchdog covers the display start, so a hang is a restart that counts towards the safe mode and the recovery copy.
+- **[DU firmware]** An image that could not write "confirmed" to flash still took itself as confirmed; it now tries
+  again (at most every 10 s) until it has.
+- **[DU firmware]** What one boot hands to the next (boots and crashes in a row, "rolled back", "kept crashing") is
+  one checked block of RTC memory instead of separate variables: an image put them at other addresses than another
+  image, which then read them as its own (0.10 left a "rolled back" for 0.11 to report). Counted before NVS starts, so a
+  crash there counts too; a CPU lockup counts as a crash.
+- **[DU firmware]** A new host session in the middle of a message: the DU took the new host's first message (its
+  GET_INFO) as the rest of the old one. A read now ends at a new session, and the first transfer of a session starts
+  only after the old one's bytes are gone.
+- **[DU firmware]** Panel power and dimming no longer wait behind the pictures in flight.
+- **[DU firmware]** NVS written by a newer image (seen by the recovery copy or after a rollback) was erased, and with it
+  the DU's label and settings; it is kept, and the DU runs on its defaults meanwhile.
+
+### Changed
+- The status page's System tab says which CPUs the DMC runs on and why, shows both firmware images (for ESP32-P4
+  v1.x and v3.x chips) and sends a DU the image for its chip; the USB row is gone. `/status` has
+  `firmware_image_p4v3`, and no longer `usb`, `log_tail` or the images' paths (the page is open to the LAN).
+- Set up a board says "Done" or "Failed" in words, and shows the install progress as a progress bar.
+- `start-server.bat` always builds first, copies config.example.json when there is no config.json, and stops when
+  the build fails.
+- Release workflow: every GitHub action is pinned to a commit, esptool is installed with the hash of every file
+  before the step that holds the signing key, and a published release is checked for its SHA256SUMS.txt (listing the
+  setup program, the zip and both firmware images, with the hashes of the files built). CI fails if the release
+  settings would let a DU take unsigned firmware.
+- Docs: installed copies ignore `updates.repository` (SECURITY.md), the config keys `capture.idle_fps`,
+  `capture.idle_after_s`, `capture.max_size`, `displays.<name>.no_activate` and `firmware.image_p4v3` are in the
+  README, the USB protocol says how the serial is made and which messages are reserved, the Pi viewer can run
+  from a virtual environment, and TROUBLESHOOTING says what an uninstall with another account's password leaves.
+
+### Removed
+- `tools/sim_fps.py`, `tools/stop_server.py` (`GlassLink.exe --quit` does it), `firmware/bootlog.py` and
+  `firmware/idf.ps1`, and the Python SimConnect package they needed.
+- **[DU firmware]** The bench diagnostics (NVS keys `diag` and `dsivar`: DSI variants, stage screens, the bridge's
+  test pattern).
+- Unused code in the DMC (a log ring nobody read, a CRC of the firmware image every 5 s, and others).
+
+### Security
+- An installed copy takes its updates only from GlassLink's own repository: `updates.repository` in config.json,
+  which any program the user runs can write, chose the setup program the user then lets run as administrator. A
+  checkout may still name a fork.
+- A signed GlassLink checks the update's signer by the certificate's subject and issuer, not the subject alone.
+
 ## [0.11.0] - 2026-10-11
 
 In short: a new NANO gets GlassLink from the status page (Set up a board, no other tools), and DUs keep a recovery

@@ -65,6 +65,7 @@
   button { cursor:pointer; margin:.12rem 0; } button:hover { border-color:var(--acc); color:var(--acc); }
   button:disabled { opacity:.5; cursor:default; }
   input[type=range] { width:7rem; vertical-align:middle; accent-color:var(--acc); }
+  progress { display:block; width:min(100%, 30rem); margin-top:.3rem; accent-color:var(--acc); }
   input[type=number] { width:5rem; } input.short { width:11rem; max-width:100%; }
   :focus-visible { outline:3px solid var(--acc); outline-offset:2px; }
   code { color:var(--acc); font-size:.875rem; }
@@ -181,7 +182,7 @@
   <section class="tab" data-tab="setup">
   <h2>Manage displays</h2>
   <div id="strays" class="banner bad" hidden role="status"></div>
-  <div id="editor">
+  <div>
     <div id="editor-table"></div>
     <div style="margin-top:10px">
       <input type="text" class="short" id="new-name" placeholder="new display, e.g. fo_pfd" maxlength="24" aria-label="name of a new display">
@@ -241,13 +242,16 @@
       (also in the tray menu).</span>
   </div>
   <h2>Links</h2>
-  <div class="dim">Status JSON: <a href="/status">/status</a> &nbsp; Modules JSON: <a href="/modules">/modules</a> &nbsp;
+  <div class="dim"><span id="raw-links">Status JSON: <a href="/status">/status</a> &nbsp; Modules JSON: <a href="/modules">/modules</a> &nbsp;</span>
     Viewer: <code>/view/&lt;display&gt;</code> (add <code>?fps=1</code> for the overlay) &nbsp; MJPEG: <code>/stream/&lt;display&gt;</code></div>
   </section>
 </main>
 <script>
 (() => {
   const $ = (s) => document.querySelector(s);
+  // Every request has a time limit: a DMC that stops answering must not freeze the page (a refresh waits for its answer).
+  const fetchT = (url, opts, ms = 5000) => fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
+  const failText = (e) => e && e.name === 'TimeoutError' ? 'The DMC did not answer in time. Look at the page again before you repeat that.' : 'The DMC could not be reached.';
   const labelCells = (root) => root.querySelectorAll('table').forEach(t => {
     const heads = [...t.querySelectorAll('thead th')].map(h => h.textContent.trim());
     t.querySelectorAll(':scope > tbody > tr:not(.layout-row)').forEach(tr => [...tr.children].forEach((td, i) => { td.dataset.label = heads[i] || ''; }));
@@ -272,11 +276,17 @@
   }
   // The displays a DU shows: its tiles, else its one display (#8).
   const showsOf = (m) => m.shows || (m.display ? [m.display] : []);
+  // What a DU reports about itself is JSON from a USB device: a list is checked before it is searched or joined.
+  const capsOf = (info) => Array.isArray(info && info.caps) ? info.caps : [];
+  // The firmware image the DMC sends to a DU: the ESP32-P4 v3.x chips (chip_rev 300 and up) need another build than the
+  // v1.x ones, and a DU from before firmware 0.11 says nothing, which means v1.x (#82).
+  const imageFor = (info) => (info && Number(info.chip_rev) >= 300 ? fwImageV3 : fwImage);
 
   // In the DMC's own window there is no Windows title bar: this bar is it (Windows drags the window by it and maximises on a double click), and its buttons talk to the window.
   const host = window.chrome && window.chrome.webview;
   if (host) {
     $('#bar').classList.add('hosted');
+    $('#raw-links').hidden = true;                    // raw JSON pages: nothing to go back with in this window
     document.querySelectorAll('#winbtns button').forEach(b => b.onclick = () => host.postMessage(b.dataset.win));
   }
 
@@ -334,7 +344,7 @@
       const [act, serial] = pick.value.split(':'); pick.value = '';
       if (!serial) return;
       const m = modsNow[serial] || {};
-      const send = (body) => fetch(`/modules/${encodeURIComponent(serial)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const send = (body) => fetchT(`/modules/${encodeURIComponent(serial)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       let body;
       if (tiled(m)) {                                  // a DU with several displays: add or remove a tile
         const tiles = { ...m.settings.tiles };
@@ -344,6 +354,7 @@
       } else body = { display: act === 'put' ? name : '' };
       send(body)
         .then(r => { if (!r.ok) return r.text().then(t => alert(t)); if (act === 'put') send({ command: 'ident', arg: 3 }); })   // the DU that got it says so for 3 s
+        .catch(e => alert(failText(e)))
         .then(() => setTimeout(refresh, 300));
     });
   }
@@ -372,8 +383,8 @@
       const found = !!s.window.hwnd; const c = s.counters || {};
       setHTML(card.querySelector('.st'), !found ? pill(s.error || 'no window', 'bad')
         : (s.in_use && isSlow(name)) ? `<span class="pill warn" title="see the advice at the top of the page">slow source · ${sourceFps[name].toFixed(0)} frames/s</span>`
-        : (!s.in_use ? `<span class="pill" title="No DU or viewer is using this display, so the DMC only takes a preview picture ${s.capture_fps} time(s) a second to save CPU. Assign a DU to it and it runs at full rate.">not in use · preview ${s.capture_fps}/s</span>`
-           : (s.fps > 0 ? `<span class="pill ok" title="Changed frames sent per second. A picture that is not changing sends nothing, so this is low when the display is still and rises to the aircraft's own rate (Fenix: about 20) when it moves.">in use · ${s.fps} fps</span>`
+        : (!s.in_use ? `<span class="pill" title="No DU or viewer is using this display, so the DMC only takes a preview picture ${esc(s.capture_fps)} time(s) a second to save CPU. Assign a DU to it and it runs at full rate.">not in use · preview ${esc(s.capture_fps)}/s</span>`
+           : (s.fps > 0 ? `<span class="pill ok" title="Changed frames sent per second. A picture that is not changing sends nothing, so this is low when the display is still and rises to the aircraft's own rate (Fenix: about 20) when it moves.">in use · ${esc(s.fps)} fps</span>`
               : `<span class="pill ok" title="In use; the picture is not changing right now, so nothing needs to be sent.">in use · still picture</span>`)));
       renderPick(card, name, s.viewers);
       setHTML(card.querySelector('.win'), found ? `${esc(s.window.title)} <span class="dim">(${esc(s.window.hwnd)})</span>` : '<span class="dim">waiting for pop-out</span>');
@@ -391,8 +402,9 @@
   }
 
   // ---- tabs ------------------------------------------------------------------------------------------------
+  const TAB_NAMES = { displays: 'Displays', dus: 'Display units', setup: 'Setup', system: 'System' };
   function showTab(name) {
-    if (!document.querySelector(`section.tab[data-tab="${name}"]`)) name = 'displays';
+    if (!Object.hasOwn(TAB_NAMES, name)) name = 'displays';       // a lookup of the known tabs: the hash is typed by whoever opens the link
     document.querySelectorAll('section.tab').forEach(x => x.classList.toggle('on', x.dataset.tab === name));
     document.querySelectorAll('#tabs a').forEach(x => { x.classList.toggle('on', x.dataset.tab === name); if (x.dataset.tab === name) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
     try { localStorage.setItem('glasslink.tab', name); } catch (e) {}
@@ -402,16 +414,21 @@
   window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 
   function renderSystem(s) {
-    const br = s.brightness || {}; const pr = s.process || {}; const fi = s.firmware_image || {};
+    const br = s.brightness || {}; const pr = s.process || {}; const fi = s.firmware_image || {}; const fiV3 = s.firmware_image_p4v3;
+    // the CPUs the DMC runs on and why (process.affinity "auto" picks by the CPU's layout); an empty list is all CPUs
+    const cpus = Array.isArray(pr.affinity) ? pr.affinity : []; const why = pr.affinity_why ? String(pr.affinity_why) : '';
+    const cpuText = cpus.length ? `CPUs ${cpus.join(', ')}${why ? ` (${why})` : ''}` : (why || 'all CPUs');
+    // one row per firmware image: the build for ESP32-P4 v1.x chips and, when the DMC has it, the one for v3.x (#82)
+    const imageText = (img, note) => img.available ? `${esc(img.version)} · ${Math.round(img.size / 1024)} KB · built ${esc(img.modified)}${note}` : esc(`none (${img.error || ''})`);
     const rows = [
       ['DMC version', esc(`${s.version}${s.build ? ' (' + s.build + ')' : ''}${s.engine ? ' · ' + s.engine : ''}`)],
       ['Simulator', esc(s.sim ? (s.sim.connected ? `${s.sim.name ? s.sim.name + ' ' : ''}connected${s.sim.fps ? ' · ' + s.sim.fps + ' frames a second' : ''}${s.sim.in_cockpit ? '' : s.sim.name === 'X-Plane' ? ' · no aircraft loaded' : ' · not in the cockpit'}` : 'not running') : (br.running ? 'connected' : 'not running'))],
-      ['Process', esc(`priority ${pr.priority || '-'} · CPUs ${(pr.affinity || []).join(', ') || 'all'}`)],
+      ['Process', esc(`priority ${pr.priority || '-'} · ${cpuText}`)],
       ['Auto pop-out', esc(`${(s.popout || {}).status || '-'} · ${(s.popout || {}).detail || ''}`)],
       ['Brightness link', esc(!br.enabled ? 'off' : br.standdown ? `standing down: ${br.standdown}` : `${br.running ? 'running' : (br.error || 'waiting for the sim')} via ${br.source || '-'}${br.aircraft ? ' · ' + br.aircraft : ''}`)],
       ['DU firmware', `${esc(s.firmware_version || '-')} <span class="dim">· a DU with an older version gets an Update button</span>`],
-      ['Firmware image', fi.available ? `${esc(fi.version)} · ${Math.round(fi.size / 1024)} KB · built ${esc(fi.modified)} <span class="dim">· comes with GlassLink; the DUs are updated from this PC only</span>` : esc(`none (${fi.error || ''})`)],
-      ['USB', esc((s.usb || {}).enabled ? ((s.usb || {}).scan_error || 'scanning for display units') : 'off')],
+      ['Firmware image' + (fiV3 ? ' (chip v1.x)' : ''), imageText(fi, ' <span class="dim">· comes with GlassLink; the DUs are updated from this PC only</span>')],
+      ...(fiV3 ? [['Firmware image (chip v3.x)', imageText(fiV3, '')]] : []),
       ['Getting started', '<button id="show-checklist">Show the checklist again</button>'],
     ];
     if (s.update) rows.splice(1, 0, ['Updates', updateHtml(s.update)]);          // the .NET DMC only (#76)
@@ -439,8 +456,9 @@
   }
 
   function wireUpdate() {
-    const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
-      .then(r => r.ok ? null : r.text().then(t => alert(t || 'That did not work.'))).then(refresh);
+    // "Check now" waits for GitHub's answer on the DMC's side: a longer limit than the page's other requests
+    const post = (path, body) => fetchT(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }, 30000)
+      .then(r => r.ok ? null : r.text().then(t => alert(t || 'That did not work.'))).catch(e => alert(failText(e))).then(refresh);
     const check = $('#update-check'); if (check) check.onclick = () => { check.disabled = true; post('/update/check'); };
     const auto = $('#update-auto'); if (auto) auto.onchange = () => post('/update/settings', { check: auto.checked });
     const inst = $('#update-install');
@@ -464,19 +482,20 @@
       const x = m[serial];
       const alive = x.alive ? pill('connected', 'ok') : pill(x.error || 'not connected', 'bad');
       const info = x.info || {};
-      const facts = esc(info.fw ? `firmware ${info.fw}${info.build ? ' (' + info.build + ')' : ''} · ${info.hw || ''} · panel ${(info.panel || []).join('x')}${info.slot ? ' · slot ' + info.slot : ''}${info.signed === 1 ? ' · takes signed releases only' : ''} · serial ${serial}` : `serial ${serial}`);
-      const canLayout = (info.caps || []).includes('tiles') || (info.caps || []).includes('mode');
+      const facts = esc(info.fw ? `firmware ${info.fw}${info.build ? ' (' + info.build + ')' : ''} · ${info.hw || ''} · panel ${Array.isArray(info.panel) ? info.panel.join('x') : ''}${info.slot ? ' · slot ' + info.slot : ''}${info.signed === 1 ? ' · takes signed releases only' : ''} · serial ${serial}` : `serial ${serial}`);
+      const caps = capsOf(info);
+      const canLayout = caps.includes('tiles') || caps.includes('mode');
       return `<tr data-serial="${esc(serial)}">
         <td><input type="text" class="label" value="${esc(x.label || '')}" maxlength="32" placeholder="name this DU" size="12" aria-label="label of this display unit"><br><span class="dim small"><code>${esc(serial.slice(0, 8))}</code></span></td>
         <td>${alive}</td>
         <td>${tiled(x) ? `<span class="tiles-summary">${esc(Object.keys(x.settings.tiles).map(nice).join(' + '))}</span><br><span class="dim small">${esc((x.layout || []).map(l => `${nice(l.display)} ${l.w}x${l.h} at ${l.x},${l.y}`).join(' · ') || 'layout not sent yet')}</span>${x.layout_problem ? '<br>' + pill(x.layout_problem, 'warn') : ''}`
               : `<select class="display" aria-label="display shown on ${esc(x.label || serial.slice(0, 8))}">${opts2(x.display)}</select>`}
-            ${canLayout && (info.caps || []).includes('tiles') ? `<br><button class="layout-btn small" title="more than one display on this DU's screen, each in its own place">${tiled(x) ? 'Layout…' : 'Multiple displays…'}</button>` : ''}</td>
-        <td><input type="range" class="brightness" min="0" max="100" value="${(x.settings && x.settings.brightness) ?? 100}" title="upper limit for this DU; the cockpit's brightness knob works below it" aria-label="brightness limit"><br><span class="dim small bval"></span></td>
+            ${caps.includes('tiles') ?`<br><button class="layout-btn small" title="more than one display on this DU's screen, each in its own place">${tiled(x) ? 'Layout…' : 'Multiple displays…'}</button>` : ''}</td>
+        <td><input type="range" class="brightness" min="0" max="100" value="${esc((x.settings && x.settings.brightness) ?? 100)}" title="upper limit for this DU; the cockpit's brightness knob works below it" aria-label="brightness limit"><br><span class="dim small bval"></span></td>
         <td class="stats"></td>
         <td>${info.fw ? esc(info.fw) : '<span class="dim">-</span>'}${x.fw_outdated ? ' ' + pill('update available', 'warn') : ''}<br><span class="dim small otamsg"></span></td>
         <td>${x.alive ? `<button class="ident primary${x.ident_active ? ' on' : ''}" title="shows this DU's label on its own panel, so you can see which one it is">${x.ident_active ? 'Stop identify' : 'Identify'}</button>
-            ${x.fw_outdated ? `<button class="update">Update to ${esc((fwImage && fwImage.version) || fwVersion)}</button>` : ''}` : ''}
+            ${x.fw_outdated ? `<button class="update">Update to ${esc(imageFor(info).version || fwVersion)}</button>` : ''}` : ''}
           <details class="more" ${openMore.has(serial) ? 'open' : ''}><summary>More</summary><div class="box">
             ${x.alive ? `<button class="ping" title="measures the round trip to the DU">Ping</button><span class="dim pingms"></span>
               ${x.fw_outdated ? '' : `<button class="update" title="installs the built firmware image again">Reinstall firmware</button>`}` : ''}
@@ -500,17 +519,17 @@
       const pb0 = tr.querySelector('.ping');
       if (pb0) pb0.onclick = () => { post({ command: 'ping', arg: Date.now() & 0xffff }).then(() => setTimeout(refresh, 300)); };
       tr.querySelectorAll('.update').forEach(ub0 => ub0.onclick = () => {
-        const img = fwImage || {};
+        const img = imageFor((m[serial] || {}).info);       // the build for this DU's chip
         if (!img.available) { alert('No firmware image to install: ' + (img.error || 'unknown')); return; }
         if (confirm(`Install firmware ${img.version} (built ${img.modified}, ${Math.round(img.size / 1024)} KB) on DU ${serial.slice(0, 8)}…?\nThe DU restarts when it is done. Do not unplug it meanwhile.`))
           post({ command: 'update' }).then(() => setTimeout(refresh, 300)); });
       const fb0 = tr.querySelector('.forget');
-      if (fb0) fb0.onclick = () => { if (confirm(`Forget module ${serial.slice(0, 8)}… (assignment and label)?`)) fetch(`/modules/${encodeURIComponent(serial)}`, { method: 'DELETE' }).then(r => { if (!r.ok) r.text().then(t => alert(t)); setTimeout(refresh, 300); }); };
+      if (fb0) fb0.onclick = () => { if (confirm(`Forget module ${serial.slice(0, 8)}… (assignment and label)?`)) fetchT(`/modules/${encodeURIComponent(serial)}`, { method: 'DELETE' }).then(r => { if (!r.ok) r.text().then(t => alert(t)); setTimeout(refresh, 300); }).catch(e => alert(failText(e))); };
     });
     document.querySelectorAll('#modules tr.layout-row details[open]').forEach(d => renderLayout(d.querySelector('.layout'), d.closest('tr').dataset.serial));
   }
-  const modulePost = (serial) => (body) => fetch(`/modules/${encodeURIComponent(serial)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    .then(r => { if (!r.ok) r.text().then(t => alert(t)); });
+  const modulePost = (serial) => (body) => fetchT(`/modules/${encodeURIComponent(serial)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(r => { if (!r.ok) r.text().then(t => alert(t)); }).catch(e => alert(failText(e)));
 
   // ---- screen and layout of one DU ------------------------------------------------------------------------
   // The DU's screen to scale with the tiles in it. A tile is a display at a position; its size is the display's own
@@ -526,12 +545,19 @@
     const ae = document.activeElement;
     if (dragging === serial || (ae && el.contains(ae) && ae.matches('input[type=number], select'))) return;
     const info = x.info || {}; const st = x.settings || {};
-    const tiles = st.tiles || (x.display ? { [x.display]: { x: 0, y: 0 } } : {});     // no layout yet: the single display is the first tile
+    const caps = capsOf(info);
+    // no layout yet: the single display is the first tile. Positions and sizes come from the configuration and go into
+    // attributes and styles: numbers only
+    const given = st.tiles || (x.display ? { [x.display]: { x: 0, y: 0 } } : {});
+    const tiles = Object.fromEntries(Object.entries(given).map(([n, t]) => [n, { x: Number(t && t.x) || 0, y: Number(t && t.y) || 0 }]));
     const screen = st.screen ?? '';
     // what the DU reports goes into attributes and styles: numbers only (a DU is a USB device, not a trusted party)
     const panel = Array.isArray(info.panel) && info.panel.length === 2 ? info.panel.map(v => Number(v) || 768) : [768, 768];
-    const sizes = {}; for (const n of displaysOrder) { const d = displaysNow[n] || {}; sizes[n] = d.client_size || d.size || [768, 768]; }
-    const key = JSON.stringify([screen, tiles, panel, x.cards, sizes, displaysOrder, info.caps, x.layout_problem]);
+    const sizes = {}; for (const n of displaysOrder) {
+      const d = displaysNow[n] || {}; const sz = Array.isArray(d.client_size) ? d.client_size : Array.isArray(d.size) ? d.size : [];
+      sizes[n] = [Number(sz[0]) || 768, Number(sz[1]) || 768];
+    }
+    const key = JSON.stringify([screen, tiles, panel, x.cards, sizes, displaysOrder, caps, x.layout_problem]);
     if (el.dataset.key === key) return;
     const hadFocus = ae && el.contains(ae) ? (ae.dataset.display ? `.tile[data-display="${CSS.escape(ae.dataset.display)}"]` : null) : null;
     el.dataset.key = key;
@@ -547,7 +573,7 @@
         <td class="small">${outside(n) ? pill('outside the screen', 'warn') : ''}</td></tr>`;
     }).join('');
     el.innerHTML = `
-      ${(info.caps || []).includes('mode') ? `<div><label>Screen <select class="screen" aria-label="HDMI mode of this DU">${SCREENS.map(([v, t]) => `<option value="${v}" ${String(v) === String(screen === '' ? (info.mode ?? '') : screen) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${caps.includes('mode') ? `<div><label>Screen <select class="screen" aria-label="HDMI mode of this DU">${SCREENS.map(([v, t]) => `<option value="${v}" ${String(v) === String(screen === '' ? (info.mode ?? '') : screen) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         <button class="apply-screen" hidden>Apply</button>
         <span class="hint">The DU restarts into the mode; the picture comes back after a few seconds.</span></div>` : ''}
       <div class="preview" style="aspect-ratio:${panel[0]} / ${panel[1]}" aria-label="the DU's screen, ${panel[0]} x ${panel[1]}, with its tiles">
@@ -602,12 +628,22 @@
 
   // ---- display editor -------------------------------------------------------------------------------------
   let editorKey = '';
-  const api = (url, method, body) => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
-    .then(async r => { if (!r.ok) { alert(await r.text()); throw new Error('request failed'); } return r.json(); });
-  async function renderEditor(learn) {
+  const api = async (url, method, body) => {
+    try {
+      const r = await fetchT(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      if (!r.ok) { alert(await r.text()); throw new Error('request failed'); }
+      return await r.json();
+    } catch (e) { if (e.name === 'TimeoutError' || e.name === 'TypeError') alert(failText(e)); throw e; }       // the DMC's own refusals are alerted above
+  };
+  // A render that fetches is skipped while the previous one still waits for its answer: the 2 s tick must not pile them up.
+  const inFlight = (what, fn) => { let running = false; return async (...args) => {
+    if (running) return;
+    running = true;
+    try { await fn(...args); } catch (e) { console.error(`status page: ${what} failed`, e); } finally { running = false; } }; };
+  const renderEditor = inFlight('the display editor', async (learn) => {
     if (currentTab() !== 'setup') return;
     let data;
-    try { data = await (await fetch('/displays', { cache: 'no-store' })).json(); } catch (e) { return; }
+    try { data = await (await fetchT('/displays', { cache: 'no-store' })).json(); } catch (e) { return; }
     const busy = ['preparing', 'waiting', 'adopting'].includes((learn || {}).status);
     const key = JSON.stringify([data, busy]);
     const editing = (document.activeElement && document.activeElement.closest?.('#editor-table') && !['BUTTON', 'SUMMARY'].includes(document.activeElement.tagName))
@@ -618,16 +654,16 @@
     const names = cockpitOrder(Object.keys(data.displays));
     const rows = names.map(name => {
       const d = data.displays[name];
-      const sz = d.client_size || ['', '']; const pos = d.position || ['', ''];
+      const sz = Array.isArray(d.client_size) ? d.client_size : ['', '']; const pos = Array.isArray(d.position) ? d.position : ['', ''];     // values from the configuration go through esc() like the rest
       const fo = d.point_view ? d.point_view === 'FO seat' : /^fo_/.test(name);        // which seat this display is clicked from
       const learnBtn = (seat, primary) => `<button class="${seat === 'fo' ? 'learnmine' : 'learn'}${primary ? '' : ' alt'}" ${busy ? 'disabled' : ''}
         title="${seat === 'fo' ? 'the DMC switches to the copilot seat view, then you Right-Alt + click the display once' : 'the DMC switches to the captain seat view, then you Right-Alt + click the display once'}">${primary ? (d.has_point ? 'Learn again' : 'Learn') : (seat === 'fo' ? 'Learn from the FO seat' : 'Learn from the captain seat')}</button>`;
       return `<tr data-name="${esc(name)}">
         <td><b>${esc(nice(name))}</b><br><span class="dim small">${esc(name)}</span></td>
         <td>${!d.sim_window ? '<span class="dim">not a sim window</span>' : d.has_point ? (d.point_fits === false ? pill(`click point for a ${d.point_shape} screen: Learn again`, 'warn') : pill('click point · ' + d.point_view, 'ok')) : pill('no click point yet', 'warn')}<br>${d.has_window ? pill('window open', 'ok') : pill('no window', '')}</td>
-        <td><input type="number" class="w" value="${sz[0]}" min="64" max="4096" step="16" aria-label="${esc(nice(name))}: width"> x <input type="number" class="h" value="${sz[1]}" min="64" max="4096" step="16" aria-label="${esc(nice(name))}: height"></td>
-        <td><input type="number" class="x" value="${pos[0]}" aria-label="${esc(nice(name))}: parked x"> , <input type="number" class="y" value="${pos[1]}" aria-label="${esc(nice(name))}: parked y"></td>
-        <td><input type="number" class="fps" value="${d.fps ?? ''}" placeholder="auto" min="0.2" max="60" step="any" aria-label="${esc(nice(name))}: capture rate"></td>
+        <td><input type="number" class="w" value="${esc(sz[0])}" min="64" max="4096" step="16" aria-label="${esc(nice(name))}: width"> x <input type="number" class="h" value="${esc(sz[1])}" min="64" max="4096" step="16" aria-label="${esc(nice(name))}: height"></td>
+        <td><input type="number" class="x" value="${esc(pos[0])}" aria-label="${esc(nice(name))}: parked x"> , <input type="number" class="y" value="${esc(pos[1])}" aria-label="${esc(nice(name))}: parked y"></td>
+        <td><input type="number" class="fps" value="${esc(d.fps)}" placeholder="auto" min="0.2" max="60" step="any" aria-label="${esc(nice(name))}: capture rate"></td>
         <td><button class="save primary">Save</button><button class="save cancel">Cancel</button> ${d.sim_window ? learnBtn(fo ? 'fo' : 'captain', true) : ''}
           <details class="more" ${openMoreEd.has(name) ? 'open' : ''}><summary>More</summary><div class="box">
             ${d.sim_window ? learnBtn(fo ? 'captain' : 'fo', false) + ` <button class="closewin" ${d.has_window ? '' : 'disabled'} title="closes the parked pop-out window (you cannot reach it off-screen); the DMC pops it out again by itself">Close window</button>` : ''}
@@ -659,7 +695,7 @@
         if (confirm(`Learn where ${nice(name)} is, from the FO seat?\n\nThe DMC switches the sim to the copilot seat view. When the banner says so, Right-Alt + click the ${nice(name)} once. Your view comes back afterwards.`))
           api(`/displays/${encodeURIComponent(name)}/learn`, 'POST', { view: 'copilot' }).then(() => refresh()).catch(() => {}); };
     });
-  }
+  });
   // A finished learn run stays for 30 s (or until dismissed), then the banner goes (#10).
   const learnSeen = {}; let learnDismissed = '';
   function renderLearn(learn) {
@@ -678,7 +714,7 @@
     const c = $('#learn-cancel'); if (c) c.onclick = () => api('/learn/cancel', 'POST').then(() => refresh()).catch(() => {});
     const d = $('#learn-dismiss'); if (d) d.onclick = () => { learnDismissed = id; el.hidden = true; };
   }
-  fetch('/popout/settings').then(r => r.json()).then(d => { $('#restore-key').value = d.camera_restore_key || ''; $('#auto-popout').checked = !!d.auto; }).catch(() => {});
+  fetchT('/popout/settings').then(r => r.json()).then(d => { $('#restore-key').value = d.camera_restore_key || ''; $('#auto-popout').checked = !!d.auto; }).catch(() => {});
   $('#diag-save').onclick = () => { location.href = '/diagnostics'; };     // a zip: the browser (or the status window) saves it
   $('#auto-popout').onchange = (e) => api('/popout/settings', 'POST', { auto: e.target.checked })
     .then(d => { e.target.checked = !!d.auto; refresh(); }).catch(() => { e.target.checked = !e.target.checked; });
@@ -702,7 +738,6 @@
 
   // Advice: what the DMC noticed, with steps. Built once per set of advice ids so an opened item stays open and
   // nothing jumps; texts inside are refreshed in place.
-  const TAB_NAMES = { displays: 'Displays', dus: 'Display units', setup: 'Setup', system: 'System' };
   let adviceKey = null; const adviceSeen = new Set();      // opened once per session, not again each time it comes back
   function renderAdvice(list) {
     const box = $('#advice'); const key = list.map(a => a.id).join('|');
@@ -712,7 +747,7 @@
       box.innerHTML = list.map(a => `<details class="advice ${a.level === 'info' ? 'info' : ''}" data-id="${esc(a.id)}"
           ${open.has(a.id) || (a.level !== 'info' && !adviceSeen.has(a.id)) ? 'open' : ''}>
         <summary>${pill(a.level === 'info' ? 'note' : 'attention', a.level === 'info' ? '' : 'warn')} <b class="t"></b>
-          ${a.tab ? `<a class="where" href="#${esc(a.tab)}">go to ${esc(TAB_NAMES[a.tab] || a.tab)}</a>` : ''}</summary>
+          ${a.tab ? `<a class="where" href="#${esc(a.tab)}">go to ${esc(Object.hasOwn(TAB_NAMES, a.tab) ? TAB_NAMES[a.tab] : a.tab)}</a>` : ''}</summary>
         <div class="body"><div class="d dim"></div><ol class="s"></ol></div></details>`).join('');
     }
     for (const a of list) {
@@ -790,14 +825,12 @@
                    found === total ? 'every display has its pop-out window' : (po.detail || ''));
     }
 
-    const mods = Object.values(s.modules || {}), usb = s.usb || {};
+    const mods = Object.values(s.modules || {});
     const wanted = mods.filter(m => (m.settings || {}).display || (m.settings || {}).tiles || m.alive), alive = wanted.filter(m => m.alive);
     const name = (m) => m.label || (m.serial || '').slice(0, 8);
     const gone = wanted.filter(m => !m.alive).map(name), old = alive.filter(m => m.fw_outdated).map(name);
     const updating = alive.filter(m => (m.ota || {}).state === 'running').map(name);
-    if (!usb.enabled) setPill('#st-dus', '', 'USB off', '');
-    else if (usb.scan_error) setPill('#st-dus', 'bad', 'USB error', usb.scan_error);
-    else if (!wanted.length) setPill('#st-dus', 'warn', 'No DUs', 'No display unit is connected');
+    if (!wanted.length) setPill('#st-dus', 'warn', 'No DUs', 'No display unit is connected');
     else if (gone.length) setPill('#st-dus', alive.length ? 'warn' : 'bad', `DUs ${alive.length}/${wanted.length} · ${gone.join(', ')} disconnected`, '');
     else if (updating.length) setPill('#st-dus', 'warn', `DUs ${alive.length}/${wanted.length} · updating ${updating.join(', ')}`, '');
     else if (old.length) setPill('#st-dus', 'warn', `DUs ${alive.length}/${wanted.length} · firmware update for ${old.join(', ')}`, '');
@@ -806,16 +839,19 @@
 
   // "Set up a board": the NANOs' USB-C serial ports (only those), Identify / Install, and the job's progress
   let boardsKey = '';
-  async function renderBoards() {
+  const renderBoards = inFlight('the board list', async () => {
     let b;
-    try { b = await (await fetch('/boards', { cache: 'no-store' })).json(); } catch (e) { return; }
+    try { b = await (await fetchT('/boards', { cache: 'no-store' })).json(); } catch (e) { return; }
     const job = b.job; const busy = !!(job && job.running);
     const key = JSON.stringify(b);
     if (key === boardsKey) return;
     boardsKey = key;
+    // the outcome is said in words, the colour only backs it up
+    const pct = job ? Math.round((Number(job.progress) || 0) * 100) : 0;
+    const outcome = !job || job.running ? '' : job.ok ? '<span aria-hidden="true">&#10003; </span>Done: ' : '<span aria-hidden="true">&#10005; </span>Failed: ';
     const jobLine = !job ? '' : `<div style="margin:.4rem 0;color:${job.running ? 'var(--fg)' : job.ok ? 'var(--ok)' : 'var(--bad)'}" role="status">
-        <b>${esc(job.port)}</b>: ${esc(job.message)}${job.running && job.kind === 'install' ? ` · ${Math.round(job.progress * 100)} %` : ''}
-        ${job.running && job.kind === 'install' ? `<div style="height:6px;background:var(--line);border-radius:3px;margin-top:4px;max-width:30rem"><div style="height:6px;width:${Math.round(job.progress * 100)}%;background:var(--acc);border-radius:3px"></div></div>` : ''}</div>`;
+        ${outcome}<b>${esc(job.port)}</b>: ${esc(job.message)}${job.running && job.kind === 'install' ? ` · ${pct} %` : ''}
+        ${job.running && job.kind === 'install' ? `<progress value="${pct}" max="100" aria-label="Install progress"></progress>` : ''}</div>`;
     const rows = (b.ports || []).map(p => `<tr data-port="${esc(p.port)}"><td><b>${esc(p.port)}</b><br><span class="dim small">USB-C of an ESP32-P4-NANO</span></td>
         <td><button class="board-identify" ${busy ? 'disabled' : ''}>Identify</button>
             <button class="board-install primary" ${busy ? 'disabled' : ''}>Install GlassLink ${esc(b.version || '')}</button></td></tr>`).join('');
@@ -829,28 +865,40 @@
           api(`/boards/${encodeURIComponent(port)}/install`, 'POST').then(() => { boardsKey = ''; renderBoards(); }).catch(() => {});
       };
     });
-  }
+  });
 
-  let modulesHtmlKey = ''; let fwVersion = ''; let fwImage = {}; let lastStatus = null;
+  let modulesHtmlKey = ''; let fwVersion = ''; let fwImage = {}; let fwImageV3 = {}; let lastStatus = null;
   let refreshing = false, again = false;
   async function refresh() {
     if (refreshing) { again = true; return; }       // one request at a time: answers never arrive out of order (#11)
     refreshing = true;
-    try { await refreshOnce(); } finally { refreshing = false; if (again) { again = false; refresh(); } }
+    try { await refreshOnce(); } catch (e) { console.error('status page: refresh failed', e); } finally { refreshing = false; if (again) { again = false; refresh(); } }
   }
+  // A step that cannot be drawn is logged and the others are drawn all the same.
+  const attempt = (what, fn) => { try { fn(); } catch (e) { console.error(`status page: ${what} failed`, e); } };
   async function refreshOnce() {
+    let s;
     try {
-      const s = await (await fetch('/status', { cache: 'no-store' })).json();
+      const r = await fetchT('/status', { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      s = await r.json();
+    } catch (e) {                                     // only a DMC that does not answer (in time) is "not reachable"
+      $('#version').textContent = 'DMC not reachable';
+      setPill('#st-sim', 'bad', 'DMC not reachable', String(e)); setPill('#st-displays', '', 'Displays ?', ''); setPill('#st-dus', '', 'DUs ?', '');
+      return;
+    }
+    $('#clock').textContent = new Date().toLocaleTimeString();
+    try {
       lastStatus = s;
-      $('#version').textContent = `v${s.version}`; $('#version').title = `build ${s.build || '?'}${s.engine ? ' · ' + s.engine : ''}`; fwVersion = s.firmware_version || s.version; fwImage = s.firmware_image || {};
+      $('#version').textContent = `v${s.version}`; $('#version').title = `build ${s.build || '?'}${s.engine ? ' · ' + s.engine : ''}`; fwVersion = s.firmware_version || s.version; fwImage = s.firmware_image || {}; fwImageV3 = s.firmware_image_p4v3 || {};
       advised = s.advice || []; sourceFps = s.source_fps || {}; modsNow = s.modules || {}; displaysNow = s.displays || {};
-      renderChain(s);
-      renderChecklist(s);
-      renderAdvice(s.advice || []);
-      renderDisplays(s.displays || {});
-      renderLearn(s.learn);
-      renderEditor(s.learn);
-      renderSystem(s);
+      attempt('the top bar', () => renderChain(s));
+      attempt('the checklist', () => renderChecklist(s));
+      attempt('the advice', () => renderAdvice(s.advice || []));
+      attempt('the displays', () => renderDisplays(s.displays || {}));
+      attempt('the learn banner', () => renderLearn(s.learn));
+      renderEditor(s.learn);                          // these two wait for the DMC; the next refresh finds them done
+      attempt('the system tab', () => renderSystem(s));
       if (currentTab() === 'dus') renderBoards();
       const sb = $('#strays'); const strays = s.strays || [];
       const sk = strays.map(w => w.hwnd).join(',');
@@ -871,7 +919,7 @@
       const mods = s.modules || {};
       const key = JSON.stringify(Object.fromEntries(Object.entries(mods).map(([k, x]) => [k, {
         display: x.display, alive: x.alive, error: x.error, label: x.label, settings: x.settings, info: x.info,
-        ident: x.ident_active, outdated: x.fw_outdated, layout: x.layout, cards: x.cards, problem: x.layout_problem, shows: x.shows }]))) + '|' + Object.keys(s.displays || {}).join(',') + '|' + (s.firmware_version || '') + '|' + (s.engine || '') + '|' + ((s.firmware_image || {}).version || '');
+        ident: x.ident_active, outdated: x.fw_outdated, layout: x.layout, cards: x.cards, problem: x.layout_problem, shows: x.shows }]))) + '|' + Object.keys(s.displays || {}).join(',') + '|' + (s.firmware_version || '') + '|' + (s.engine || '') + '|' + ((s.firmware_image || {}).version || '') + '|' + ((s.firmware_image_p4v3 || {}).version || '');
       // an input or dropdown being edited blocks a rebuild; a focused button does not
       const busy = document.activeElement && document.activeElement.closest?.('#modules') && !['BUTTON', 'SUMMARY'].includes(document.activeElement.tagName);
       if (key !== modulesHtmlKey && !busy) { modulesHtmlKey = key; renderModules(mods); }
@@ -888,7 +936,7 @@
           : st.panel_power === 'off' ? pill('panel off', '') + `<br><span class="dim small">${esc(darkWhy[st.panel_why] || st.panel_why || '')}</span>`
           : !showsOf(x).length ? '<span class="dim">nothing assigned</span>'
           : (h.bad ? pill('not keeping up', 'warn') + `<br><span class="dim small">${esc((h.reasons || []).join('; '))}</span>`
-             : `${st.fps > 0 ? st.fps + ' fps' : 'still picture'}<br><span class="dim small" title="time the DU needs per picture: transfer + decode + draw">${st.fps > 0 ? Math.round((st.rx_ms || 0) + (st.decode_ms || 0) + (st.draw_ms || 0)) + ' ms per picture' : ''}</span>`));
+             : `${st.fps > 0 ? esc(st.fps) + ' fps' : 'still picture'}<br><span class="dim small" title="time the DU needs per picture: transfer + decode + draw">${st.fps > 0 ? Math.round((st.rx_ms || 0) + (st.decode_ms || 0) + (st.draw_ms || 0)) + ' ms per picture' : ''}</span>`));
         const sent = tr.querySelector('.sent'); if (sent) sent.textContent = ` · ${x.frames_sent || 0} pictures sent`;
         const ib = tr.querySelector('.ident');
         if (ib) { ib.textContent = x.ident_active ? 'Stop identify' : 'Identify'; ib.classList.toggle('on', !!x.ident_active); }
@@ -901,10 +949,8 @@
         const bv = tr.querySelector('.bval'); const b = x.brightness || {};
         if (bv) bv.textContent = b.source === 'sim' ? `cockpit knob ${Math.round((b.sim || 0) * 100)} % → panel ${b.sent ?? '-'} %` : (b.sent != null ? `panel ${b.sent} %` : '');
       }
-      $('#clock').textContent = new Date().toLocaleTimeString();
-    } catch (e) {
-      $('#version').textContent = 'DMC not reachable';
-      setPill('#st-sim', 'bad', 'DMC not reachable', String(e)); setPill('#st-displays', '', 'Displays ?', ''); setPill('#st-dus', '', 'DUs ?', '');
+    } catch (e) {                                     // the DMC answered but something in the answer could not be drawn: it is still reachable
+      console.error('status page: could not draw the status', e);
     }
   }
   showTab(location.hash.slice(1) || (() => { try { return localStorage.getItem('glasslink.tab'); } catch (e) { return null; } })() || 'displays');

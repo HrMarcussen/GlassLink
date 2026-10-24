@@ -4,11 +4,16 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# User= must be the Pi's own user (current Raspberry Pi OS images have no default "pi" user), and the paths below must
+# point into its home folder. pi/SETUP.md.
 User=pi
 Environment=SDL_VIDEODRIVER=kmsdrm
 Environment=GLASSLINK_URL=ws://sim-pc:8765/ws/pfd
 Environment=GLASSLINK_ROTATE=0
+# Packages from apt:
 ExecStart=/usr/bin/python3 /home/pi/glasslink/viewer.py --url ${GLASSLINK_URL} --rotate ${GLASSLINK_ROTATE}
+# Packages in a venv (python3 -m venv ~/glasslink/venv): use the venv's python instead of the line above.
+#ExecStart=/home/pi/glasslink/venv/bin/python /home/pi/glasslink/viewer.py --url ${GLASSLINK_URL} --rotate ${GLASSLINK_ROTATE}
 Restart=always
 RestartSec=2
 

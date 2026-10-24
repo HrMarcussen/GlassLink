@@ -65,17 +65,20 @@
   applyRotate(canvas);
 
   let frames = 0, bytes = 0, lastStat = performance.now(), fps = 0, kbps = 0, lastSeq = 0, lag = 0;
-  let backoff = 500, sock = null, failures = 0;
+  let backoff = 500, sock = null, failures = 0, retry = null;
 
   // A hidden page (another tab, a locked phone) closes its socket: the DMC then drops the display back to the
-  // preview rate instead of capturing at full rate for nobody (#14).
+  // preview rate instead of capturing at full rate for nobody (#14). The one retry timer goes with it, and a page
+  // that is shown again connects at once; connect() never opens a second socket.
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { if (sock) { sock.onclose = null; sock.close(); sock = null; } }
-    else if (!sock) connect();
+    if (document.hidden) { clearTimeout(retry); retry = null; if (sock) { sock.onclose = null; sock.close(); sock = null; } }
+    else connect();
   });
 
   function connect() {
+    clearTimeout(retry); retry = null;
     if (document.hidden) return;
+    if (sock && sock.readyState <= WebSocket.OPEN) return;      // connecting or open already
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = sock = new WebSocket(`${proto}://${location.host}/ws/${encodeURIComponent(name)}${light ? '?' + light : ''}`);
     ws.binaryType = 'arraybuffer';
@@ -104,6 +107,7 @@
       }
     };
     ws.onclose = () => {
+      if (sock !== ws) return;                        // an old socket: the current one answers for itself
       sock = null;
       if (++failures >= 3) {                          // is the display still there? (it may have been removed)
         fetch('/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
@@ -111,7 +115,7 @@
         }).catch(() => {});
       }
       if (failures < 0) return;
-      setMsg(`${name}: reconnecting…`); setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 5000);
+      setMsg(`${name}: reconnecting…`); retry = setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 5000);
     };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   }
