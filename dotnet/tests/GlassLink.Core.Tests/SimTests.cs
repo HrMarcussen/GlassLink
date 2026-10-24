@@ -103,6 +103,39 @@ public class SimTests
     }
 
     [Fact]
+    public void The_view_goes_back_after_the_sims_menu_closes_but_a_quitting_dmc_does_not_wait_for_it()
+    {
+        // a pop-out and a Learn both wait (review SIM-1): a restore sent into the menu is lost
+        var looks = 0;
+        var slept = 0;
+        Assert.True(PopoutProcedure.MenuClosed(() => ++looks <= 3, () => false, ms => slept += ms));
+        Assert.Equal(2 * 250 + 1000, slept);                         // open at three looks: two waits, then a second for the cockpit view
+        slept = 0;
+        Assert.True(PopoutProcedure.MenuClosed(() => false, () => false, ms => slept += ms));
+        Assert.Equal(0, slept);                                       // no menu: at once
+        Assert.False(PopoutProcedure.MenuClosed(() => true, () => true, ms => slept += ms));
+        Assert.Equal(0, slept);                                       // quitting: no wait
+    }
+
+    [Fact]
+    public void Without_simconnect_dll_the_dmc_says_so_once_and_looks_again_once_a_minute()
+    {
+        var (line, wait) = SimConnectClient.OnError(new DllNotFoundException("SimConnect.dll"));
+        Assert.Contains("could not be loaded", line);
+        Assert.Equal(60_000, wait);                                   // not a log line every 3 s for ever (review SIM-4)
+        Assert.Equal(3000, SimConnectClient.OnError(new InvalidOperationException("odd")).WaitMs);
+    }
+
+    [Fact]
+    public void A_pop_out_click_goes_down_only_with_the_cursor_on_the_point()
+    {
+        // aimed again just before the button goes down; a hand on the mouse meanwhile calls the click off (review SIM-2)
+        Assert.True(Input.Near((1000, 500), 1000, 500));
+        Assert.True(Input.Near((999, 501), 1000, 500));               // the rounding of an absolute move
+        Assert.False(Input.Near((1040, 500), 1000, 500));
+    }
+
+    [Fact]
     public void A_cropped_picture_is_what_lies_inside_the_frame()
     {
         const int w = 6, h = 5, stride = w * 4 + 8, crop = 1;        // a stride wider than the row, as a capture can have

@@ -171,8 +171,11 @@ public sealed class XPlaneSim(XPlaneClient xplane, ConfigFile config, Func<XPlan
             {
                 try
                 {
+                    // a read that fails (X-Plane busy loading, the API stalls) keeps what was read before: it is no reason
+                    // to switch the panels off (review SIM-3)
+                    var before = _duValues.Values;
                     _duValues = (Environment.TickCount64, profile.DuOff.Values.Select(r => r.Dataref).Distinct()
-                        .ToDictionary(d => d, d => xplane.Numbers(d) ?? (xplane.Number(d) is { } n ? [n] : null)));
+                        .ToDictionary(d => d, d => xplane.Numbers(d) ?? (xplane.Number(d) is { } n ? new[] { n } : null) ?? before.GetValueOrDefault(d)));
                 }
                 finally
                 {

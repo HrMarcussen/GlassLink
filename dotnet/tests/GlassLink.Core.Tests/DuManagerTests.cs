@@ -42,6 +42,23 @@ public class DuManagerTests
     }
 
     [Fact]
+    public void A_failing_look_for_dus_is_logged_once_and_again_only_when_the_reason_changes()
+    {
+        var log = new List<string>();
+        var reason = "the device list is busy";
+        using var manager = new DuManager(new ConfigFile([]), _ => null, () => reason.Length > 0 ? throw new IOException(reason) : [],
+            _ => throw new InvalidOperationException("nothing to open"), log.Add);
+        manager.ScanOnce();
+        manager.ScanOnce();                                           // every 2 s: not a line each time
+        Assert.Single(log, l => l.Contains("the device list is busy"));
+        reason = "";
+        manager.ScanOnce();                                           // works again
+        reason = "the device list is busy";
+        manager.ScanOnce();                                           // and fails again: said again
+        Assert.Equal(2, log.Count(l => l.Contains("looking for DUs failed")));
+    }
+
+    [Fact]
     public void A_band_covers_the_rows_of_the_tiles_in_whole_blocks_and_stays_on_the_screen()
     {
         static DuConnection.Tile T(int x, int y, int w, int h) => new(x, y, w, h);
@@ -199,6 +216,25 @@ public class DuManagerTests
         Assert.Equal(0, dus[0].Of(MessageType.SetLayout)[^1].Payload.Length);
         Assert.Null(((JsonObject)config.Root["modules"]![Serial]!)["tiles"]);
         Assert.Throws<ArgumentException>(() => manager.SetTiles(Serial, [.. Enumerable.Range(0, 7).Select(i => ("pfd", i * 16, 0))]));   // at most six
+    }
+
+    [Fact]
+    public void A_du_whose_tiles_all_fall_outside_its_screen_shows_nothing_of_its_old_display()
+    {
+        var (manager, dus, displays, _, _) = Make("""{"modules":{"SERIAL":{"label":"DU1","display":"pfd"}}}""");
+        using var _m = manager;
+        manager.ScanOnce();
+        displays["pfd"].Publish(new byte[] { 1 });
+        Until(() => dus[0].Of(MessageType.Frame).Count == 1);
+        manager.SetTiles(Serial, [("pfd", int.MaxValue, 0)]);          // x + width would wrap round to a sum that fits (review CORE-7)
+        manager.ScanOnce();
+        Until(() => manager.Status().Single().LayoutProblem.Contains("outside"));
+        Until(() => !manager.IsShown("pfd"));                         // tile mode: the single display is gone too (review CORE-6)
+        var frames = dus[0].Of(MessageType.Frame).Count;
+        displays["pfd"].Publish(new byte[] { 2 });
+        Thread.Sleep(200);
+        Assert.Equal(frames, dus[0].Of(MessageType.Frame).Count);
+        Assert.Empty(dus[0].Of(MessageType.Tile));
     }
 
     [Fact]

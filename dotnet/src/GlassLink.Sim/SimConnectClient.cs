@@ -177,6 +177,7 @@ public sealed class SimConnectClient : IDisposable
                     }
 
                     _log?.Invoke("SimConnect: connected");
+                    _lastError = null;
                 }
 
                 RegisterPending();
@@ -192,14 +193,28 @@ public sealed class SimConnectClient : IDisposable
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)       // this thread must never take the DMC down (#43)
             {
-                _log?.Invoke($"SimConnect: {ex.GetType().Name}: {ex.Message}");
+                var (line, waitMs) = OnError(ex);
+                if (line != _lastError)                                       // once, not every few seconds (review SIM-4)
+                {
+                    _log?.Invoke(line);
+                    _lastError = line;
+                }
+
                 Disconnect();
-                _stop.Token.WaitHandle.WaitOne(3000);
+                _stop.Token.WaitHandle.WaitOne(waitMs);
             }
         }
 
         Disconnect();
     }
+
+    private string? _lastError;
+
+    /// <summary>What a failed connection attempt says and how long until the next. Without SimConnect.dll (a source
+    /// checkout without the MSFS SDK) nothing changes by itself soon: once a minute.</summary>
+    public static (string Line, int WaitMs) OnError(Exception ex) => ex is DllNotFoundException or BadImageFormatException
+        ? ($"SimConnect: SimConnect.dll could not be loaded ({ex.Message}); MSFS stays without data, looked for again every minute", 60_000)
+        : ($"SimConnect: {ex.GetType().Name}: {ex.Message}", 3000);
 
     /// <summary>A sim that crashes or is ended sends no quit message, and reading from its connection then looks the same
     /// as "nothing new": the values would stay as they were and no new connection would ever be made (#72). The sim

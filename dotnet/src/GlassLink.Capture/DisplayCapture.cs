@@ -59,7 +59,7 @@ public sealed class DisplayCapture : IDisposable
     private long _received, _skipped, _unchanged, _published;
     private double _encodeMs;
     private int _jpegBytes;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public string Name { get; }
 
@@ -69,8 +69,6 @@ public sealed class DisplayCapture : IDisposable
     public bool HasWindow => _capture is not null && Window is not null;
 
     public string Error { get; private set; } = "";
-
-    public CaptureSettings Settings => _settings;
 
     /// <summary>The rate frames are taken at right now: full while in use, the preview rate otherwise.</summary>
     public double CurrentFps => Stopwatch.GetElapsedTime(_lastInUse).TotalSeconds > _settings.IdleAfterSeconds ? _settings.IdleFps : _settings.Fps;
@@ -92,15 +90,31 @@ public sealed class DisplayCapture : IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
+        _disposed = true;                                    // a look still running stops before it starts a capture
+        _watch.Dispose();
+        if (Monitor.TryEnter(_gate, 5000))
         {
-            _disposed = true;
-            _watch.Dispose();
-            Retire();
-            _encoder.Dispose();                              // a frame still on its way checks _disposed under the lock first
+            try
+            {
+                Retire();
+                _encoder.Dispose();                          // a frame still on its way checks _disposed under the lock first
+            }
+            finally
+            {
+                Monitor.Exit(_gate);
+            }
+
+            DisposeRetired();
+        }
+        else
+        {
+            // The last look hangs in a call into the sim's window (its window thread stopped): the capture is closed
+            // without the lock rather than holding up a quit, which must never end in a hard kill (review CAP-2). The
+            // encoder is left to the end of the process.
+            _log?.Invoke($"[{Name}] closing the capture while a look at its window still hangs");
+            Interlocked.Exchange(ref _capture, null)?.Dispose();
         }
 
-        DisposeRetired();
         lock (_lazyGate)
         {
             _lazyEncoder?.Dispose();
@@ -141,6 +155,7 @@ public sealed class DisplayCapture : IDisposable
             try
             {
                 WindowCapture.CheckDevice();                 // a lost device makes every capture stale (review C1)
+                var stopped = _capture is not null;
                 if (_capture is { Stale: true } stale)
                 {
                     Stop($"capture of '{Name}' restarts: {(stale.FailReason.Length > 0 ? stale.FailReason : "the graphics device was reset")}");   // #32
@@ -152,11 +167,20 @@ public sealed class DisplayCapture : IDisposable
                     Stop($"window of '{Name}' is gone");     // closed, hidden by the sim before it destroys it, or renamed
                 }
 
-                if (_capture is null && FindWindow() is ({ } found, { } rule))
+                // a capture stopped just now: its last picture may still be on its way to the shared buffers, so the new
+                // one starts on the next look, not in this one (review CAP-7)
+                stopped &= _capture is null;
+                if (_capture is null && !stopped && FindWindow() is ({ } found, { } rule))
                 {
                     (_rule, _crop) = (rule, rule.Frame);
                     Window = ApplyGeometry(found, rule);
+                    if (_disposed)
+                    {
+                        return;                              // closed while the window was being sized (Dispose did not wait)
+                    }
+
                     var capture = _capture = new WindowCapture(Window.Handle, OnPixels, _settings.Fps) { WantFrame = WantFrame };
+                    _compositorFps = _settings.Fps;
                     capture.Closed += () => ThreadPool.QueueUserWorkItem(_ =>
                     {
                         try
@@ -197,6 +221,13 @@ public sealed class DisplayCapture : IDisposable
                 }
 
                 _monitors = monitors;
+                // idle by the last frame that was wanted (WantFrame asks the DUs; asking them here, under _gate, would add a lock order)
+                var idle = Stopwatch.GetElapsedTime(_lastInUse).TotalSeconds > _settings.IdleAfterSeconds;
+                if (_capture is { } running && CompositorFps(idle, _settings) is var rate && rate != _compositorFps)
+                {
+                    running.SetMaxFps(rate);                 // an idle display is not handed 40 frames a second to skip (review CAP-4)
+                    _compositorFps = rate;
+                }
             }
             catch (Exception ex)                                // a timer callback must never take the process down
             {
@@ -240,7 +271,14 @@ public sealed class DisplayCapture : IDisposable
 
         foreach (var capture in retired)
         {
-            capture.Dispose();
+            try
+            {
+                capture.Dispose();
+            }
+            catch (Exception ex)                                 // e.g. after a device reset: the others are still closed (CAP-3)
+            {
+                _log?.Invoke($"[{Name}] closing a capture: {ex.GetType().Name}: {ex.Message}");
+            }
         }
     }
 
@@ -305,6 +343,14 @@ public sealed class DisplayCapture : IDisposable
     }
 
     private static (int A, int B)? Pair(JsonNode? node) => node.Pair();
+
+    private double _compositorFps;
+
+    /// <summary>How often the compositor may hand this display a frame: the full rate in use; idle four times the preview
+    /// rate (at least 4 a second), so a DU or viewer that starts showing it is noticed within a quarter of a second and
+    /// the full rate follows on the next look.</summary>
+    public static double CompositorFps(bool idle, CaptureSettings settings) =>
+        idle ? Math.Min(settings.Fps, Math.Max(4, settings.IdleFps * 4)) : settings.Fps;
 
     /// <summary>Full rate while something shows this display (and a few seconds after), a preview picture otherwise.</summary>
     private bool WantFrame()

@@ -10,7 +10,7 @@ public class AdvisorTests
     private long _now = 1_000_000;
 
     private Advisor Make(GpuFacts? gpu = null, SimFacts? sim = null) =>
-        new(() => gpu ?? new GpuFacts([], false, false, false, false, false), () => sim ?? new SimFacts(null, null), () => _now);
+        new(() => gpu ?? new GpuFacts(false, false, false, false, false), () => sim ?? new SimFacts(null, null), () => _now);
 
     private static AdvisorInput Input(long received, bool inUse = true, bool hasWindow = true, double cap = 40, bool simDisplay = true) =>
         new([("pfd", received, inUse, hasWindow, cap, simDisplay)], [], 0, "idle", "", [], false, false, null, "");
@@ -53,7 +53,7 @@ public class AdvisorTests
     [Fact]
     public void A_throttled_display_in_use_is_reported_after_a_while_not_at_once()
     {
-        var advisor = Make(new GpuFacts(["AMD Radeon RX 7900 XTX"], true, false, true, false, false), new SimFacts(1, "FSRFG"));
+        var advisor = Make(new GpuFacts(true, false, true, false, false), new SimFacts(1, "FSRFG"));
         long received = 0;
         Assert.Empty(Run(advisor, 13, 6, r => Input(r), ref received));                       // too early
         var found = Run(advisor, 13, 10, r => Input(r), ref received);
@@ -78,12 +78,12 @@ public class AdvisorTests
     [Fact]
     public void Steps_follow_the_graphics_card()
     {
-        var nvidia = Advisor.SlowSourceSteps(new GpuFacts([], false, true, false, false, false), new SimFacts(2, null));
+        var nvidia = Advisor.SlowSourceSteps(new GpuFacts(false, true, false, false, false), new SimFacts(2, null));
         Assert.Contains(nvidia, s => s.Contains("Smooth Motion"));
         Assert.DoesNotContain(nvidia, s => s.Contains("Glass cockpit refresh rate is"));       // already High
-        Assert.Contains("check that the preset is Default", Advisor.SlowSourceSteps(new GpuFacts([], true, false, false, false, false), new SimFacts(null, null))[0]);
-        Assert.Contains(Advisor.SlowSourceSteps(new GpuFacts([], false, false, false, false, false), new SimFacts(null, null)), s => s.Contains("driver-level frame generation"));
-        Assert.Contains(Advisor.SlowSourceSteps(new GpuFacts([], true, false, false, true, false), new SimFacts(null, null)), s => s.Contains("frame rate limit is active"));
+        Assert.Contains("check that the preset is Default", Advisor.SlowSourceSteps(new GpuFacts(true, false, false, false, false), new SimFacts(null, null))[0]);
+        Assert.Contains(Advisor.SlowSourceSteps(new GpuFacts(false, false, false, false, false), new SimFacts(null, null)), s => s.Contains("driver-level frame generation"));
+        Assert.Contains(Advisor.SlowSourceSteps(new GpuFacts(true, false, false, true, false), new SimFacts(null, null)), s => s.Contains("frame rate limit is active"));
     }
 
     [Fact]
@@ -167,29 +167,58 @@ public class RegistryAndFirmwareTests
     [Fact]
     public void Diagnostics_blank_out_who_and_where_the_user_is_but_keep_what_a_helper_needs()
     {
-        var redact = Diagnostics.Redactor("Thomas", "SIMPC", ["fe80::1234:5678%12", "fe80::1234:5678", "192.168.1.10"], ["home.lan", ""]);
+        var redact = Diagnostics.Redactor("Thomas", ["SIMPC", "simpc-with-a-long-name"], ["home.lan", "", "lan"]);
         var log = """
             14:52:53 GlassLink DMC 0.10.0 (2c5afa4), configuration C:\Users\Thomas\AppData\Local\GlassLink\config.json
             14:52:54 firmware at C:\Users\THOMAS~1\Downloads\glasslink_du.bin, status page http://localhost:8765/
             refused GET / from 192.168.1.20: this DMC answers only to its own names and addresses, not 'simpc.home.lan'
-            listening on 127.0.0.1 and 0.0.0.0, link-local fe80::1234:5678
+            listening on 127.0.0.1 and 0.0.0.0, link-local fe80::1234:5678%12 and ::1
             22:12:21 DU 1501f789b4fad0865624c341 fw 0.10.0 on SIMPC
+            refused GET / from 2a02:1234:5678::42 and [fe80::99%7]:51000, host simpc-with-a-long-name.lan
+            profile "C:\Users\Jane Doe\AppData\Local\GlassLink", mail someone@example.com
+            flight plan loaded, the lan cable, home screen, adapter a1:b2:c3:d4:e5:f6
             """;
         var r = redact(log);
-        foreach (var gone in new[] { "Thomas", "THOMAS~1", "192.168.1.20", "simpc", "home.lan", "fe80::1234:5678" })
+        foreach (var gone in new[] { "Thomas", "Jane", "Doe", "THOMAS~1", "192.168.1.20", "simpc", "home.lan", "fe80::1234:5678", "2a02", "fe80::99", "someone", "example.com" })
         {
             Assert.DoesNotContain(gone, r, StringComparison.OrdinalIgnoreCase);
         }
 
-        foreach (var kept in new[] { @"C:\Users\<user>\AppData", "127.0.0.1", "0.0.0.0", "14:52:53", "22:12:21", "1501f789b4fad0865624c341", "0.10.0", "<pc>.<domain>" })
+        foreach (var kept in new[] { @"C:\Users\<user>\AppData", "127.0.0.1", "0.0.0.0", "::1", "14:52:53", "22:12:21", "1501f789b4fad0865624c341", "0.10.0",
+                     "<pc>.<domain>", "flight plan", "the lan cable", "home screen", "a1:b2:c3:d4:e5:f6", "<email>" })
         {
             Assert.Contains(kept, r);                                // times, versions and DU serials are what a helper reads
         }
+
+        // a short user name would mangle the log as a word: it is blanked in paths only (review DMC-3)
+        var shortName = Diagnostics.Redactor("dev", ["SIMPC"], [])(@"a dev build at C:\Users\dev\GlassLink");
+        Assert.Equal(@"a dev build at C:\Users\<user>\GlassLink", shortName);
 
         var zip = Diagnostics.Zip([("logs/dmc.log", log)], redact);
         using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(zip));
         using var reader = new StreamReader(archive.GetEntry("logs/dmc.log")!.Open());
         Assert.Equal(r, reader.ReadToEnd());
+    }
+
+    [Fact]
+    public void A_priority_or_cpus_windows_refuses_are_said_and_do_not_stop_the_dmc_from_starting()
+    {
+        using var none = new System.Diagnostics.Process();                 // stands for a process a job object keeps from choosing
+        Assert.NotNull(DmcRuntime.Apply(none, "below_normal", [0]));      // the reason, not an exception at start (review DMC-12)
+    }
+
+    [Fact]
+    public void A_stop_waits_for_a_board_being_written_and_a_second_job_is_refused_meanwhile()
+    {
+        using var written = new ManualResetEventSlim();
+        var boards = new BoardSetup(null!) { Work = (_, _) => written.Wait() };
+        Assert.True(boards.WaitIdle(TimeSpan.Zero));                  // nothing to wait for
+        Assert.True(boards.Start("COM5", install: true));
+        Assert.True(boards.Installing);                               // /shutdown and /update/install refuse now (review DMC-7)
+        Assert.False(boards.Start("COM6", install: false));
+        Assert.False(boards.WaitIdle(TimeSpan.FromMilliseconds(50)));
+        written.Set();
+        Assert.True(boards.WaitIdle(TimeSpan.FromSeconds(5)));        // a stop goes on once the board is complete
     }
 
     [Fact]

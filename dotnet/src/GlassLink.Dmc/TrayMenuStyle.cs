@@ -1,21 +1,19 @@
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 using Microsoft.Win32;
 
 namespace GlassLink.Dmc;
 
 /// <summary>The colours of the status page (web/admin.html), light and dark, for everything the tray draws.</summary>
-public sealed record Palette(Color Background, Color Card, Color Line, Color Text, Color Dim, Color Accent, Color Hover, Color Ok, Color Warn, Color Bad)
+public sealed record Palette(Color Background, Color Line, Color Text, Color Dim, Color Accent, Color Hover, Color Ok, Color Warn, Color Bad)
 {
     public static readonly Palette Dark = new(
-        ColorTranslator.FromHtml("#181b22"), ColorTranslator.FromHtml("#181b22"), ColorTranslator.FromHtml("#3a4150"), ColorTranslator.FromHtml("#eceef2"),
+        ColorTranslator.FromHtml("#181b22"), ColorTranslator.FromHtml("#3a4150"), ColorTranslator.FromHtml("#eceef2"),
         ColorTranslator.FromHtml("#a3acbd"), ColorTranslator.FromHtml("#6cb2ff"), ColorTranslator.FromHtml("#2a3040"),
         ColorTranslator.FromHtml("#4ade6a"), ColorTranslator.FromHtml("#f5c04a"), ColorTranslator.FromHtml("#ff7b7b"));
 
     public static readonly Palette Light = new(
-        ColorTranslator.FromHtml("#ffffff"), ColorTranslator.FromHtml("#ffffff"), ColorTranslator.FromHtml("#c9ced8"), ColorTranslator.FromHtml("#15181e"),
+        ColorTranslator.FromHtml("#ffffff"), ColorTranslator.FromHtml("#c9ced8"), ColorTranslator.FromHtml("#15181e"),
         ColorTranslator.FromHtml("#4f586a"), ColorTranslator.FromHtml("#0b5cad"), ColorTranslator.FromHtml("#e8eef7"),
         ColorTranslator.FromHtml("#116329"), ColorTranslator.FromHtml("#7a4d00"), ColorTranslator.FromHtml("#b3261e"));
 

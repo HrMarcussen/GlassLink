@@ -231,6 +231,7 @@ public sealed class FrameSlot(string name) : IFrameSource
     private uint Publish(Func<uint, Frame> frame, int width, int height, ReadOnlySpan<byte> pixels)
     {
         uint seq;
+        TaskCompletionSource newer;
         lock (_gate)
         {
             if (!pixels.IsEmpty && width > 0 && height > 0 && pixels.Length >= width * height * 4)
@@ -255,10 +256,42 @@ public sealed class FrameSlot(string name) : IFrameSource
             _latest = frame((_latest?.Seq ?? 0) + 1);
             Monitor.PulseAll(_gate);
             seq = _latest.Seq;
+            (newer, _newer) = (_newer, new(TaskCreationOptions.RunContinuationsAsynchronously));
         }
 
+        newer.TrySetResult();
         Published?.Invoke();
         return seq;
+    }
+
+    private TaskCompletionSource _newer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary><see cref="WaitNewer"/> without a thread waiting meanwhile: for the viewers, of which the LAN can open
+    /// many (review DMC-6). Ends early, with an <see cref="OperationCanceledException"/>, when <paramref name="cancel"/> fires.</summary>
+    public async Task<Frame?> WaitNewerAsync(uint afterSeq, int timeoutMs, CancellationToken cancel)
+    {
+        Task newer;
+        lock (_gate)
+        {
+            if (_latest is { } f && f.Seq > afterSeq)
+            {
+                return f;
+            }
+
+            newer = _newer.Task;
+        }
+
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+        {
+            timeout.CancelAfter(timeoutMs);
+            await Task.WhenAny(newer, Task.Delay(Timeout.Infinite, timeout.Token)).ConfigureAwait(false);
+        }
+
+        cancel.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            return _latest is { } f && f.Seq > afterSeq ? f : null;
+        }
     }
 
     public Frame? WaitNewer(uint afterSeq, int timeoutMs)

@@ -111,6 +111,9 @@ public class RequestGuardTests
             Assert.Contains($"{machine}.{suffix}".ToLowerInvariant(), names);                     // simpc.lan, simpc.fritz.box
         }
 
+        // the DNS host name too: the NetBIOS name is cut to 15 characters (review DMC-2)
+        Assert.Contains(System.Net.Dns.GetHostName().ToLowerInvariant(), names);
+        Assert.Contains(System.Net.Dns.GetHostName().ToLowerInvariant(), RequestGuard.MachineNames());
         Assert.DoesNotContain("evil.example", names);
     }
 
@@ -163,6 +166,23 @@ public class RequestGuardTests
         Assert.True(Api.Listed(Du("pfd", "", [])));
         Assert.True(Api.Listed(Du("", "DU1", [])));
         Assert.False(Api.Listed(Du("", "", [])));                                                      // a stranger simply goes
+    }
+
+    [Fact]
+    public async Task A_body_sent_in_chunks_is_read_and_a_change_that_cannot_be_saved_says_why()
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Body = new MemoryStream("""{"auto":true}"""u8.ToArray());           // chunked: no Content-Length (review DMC-13)
+        Assert.Null(http.Request.ContentLength);
+        Assert.True((await Api.Body(http.Request))["auto"]!.GetValue<bool>());
+        http.Request.Body = new MemoryStream();
+        Assert.Empty(await Api.Body(http.Request));                                       // nothing sent: an empty object, no error
+
+        // config.json locked by an editor: a 500 with the reason, not an empty one (review DMC-8)
+        var locked = (Microsoft.AspNetCore.Http.HttpResults.ContentHttpResult)await Api.Guarded(() => throw new IOException("config.json is in use"));
+        Assert.Equal((500, true), (locked.StatusCode, locked.ResponseContent!.Contains("config.json is in use")));
+        var wrong = (Microsoft.AspNetCore.Http.HttpResults.ContentHttpResult)await Api.Guarded(() => throw new DisplayException("unknown display 'x'"));
+        Assert.Equal(400, wrong.StatusCode);
     }
 }
 

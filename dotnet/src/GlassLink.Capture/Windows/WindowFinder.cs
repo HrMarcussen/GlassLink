@@ -1,5 +1,4 @@
 using GlassLink.Core.Config;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -113,8 +112,6 @@ public static class WindowFinder
         return new WindowGeometry(wr, new Rect(origin.X, origin.Y, origin.X + cr.Right, origin.Y + cr.Bottom), frame);
     }
 
-    public static bool IsWindow(nint hwnd) => Native.IsWindow(hwnd);
-
     /// <summary>Still there and still showing. A pop-out that was closed can linger as an invisible window for a while,
     /// so existence alone does not mean the display has a window.</summary>
     public static bool IsAlive(nint hwnd) => Native.IsWindow(hwnd) && Native.IsWindowVisible(hwnd) && !Native.IsIconic(hwnd) && !IsCloaked(hwnd);
@@ -128,7 +125,9 @@ public static class WindowFinder
     public static void SetClientSize(WindowInfo w, int width, int height, int? x, int? y)
     {
         var (cx, cy) = (width + w.Window.Width - w.Client.Width, height + w.Window.Height - w.Client.Height);
-        var flags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | (x is null || y is null ? Native.SWP_NOMOVE : 0);
+        // posted, not sent: a sim whose window thread is busy (a flight loading) must not stall the caller, which holds
+        // its display's lock and so would hold up a quit (review CAP-2)
+        var flags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_ASYNCWINDOWPOS | (x is null || y is null ? Native.SWP_NOMOVE : 0);
         var (px, py) = x is { } ax && y is { } ay ? OffScreen(ax, ay, cx, cy, Monitors()) : (0, 0);
         Native.SetWindowPos(w.Handle, 0, px, py, cx, cy, flags);
     }
@@ -138,7 +137,7 @@ public static class WindowFinder
     {
         var size = Native.GetWindowRect(hwnd, out var r) ? (r.Width, r.Height) : (0, 0);
         var (px, py) = OffScreen(x, y, size.Item1, size.Item2, Monitors());
-        Native.SetWindowPos(hwnd, 0, px, py, 0, 0, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOSIZE);
+        Native.SetWindowPos(hwnd, 0, px, py, 0, 0, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOSIZE | Native.SWP_ASYNCWINDOWPOS);
     }
 
     /// <summary>
@@ -171,10 +170,11 @@ public static class WindowFinder
     public static void SetTitle(nint hwnd, string title) => Native.SetWindowText(hwnd, title);
 
     /// <summary>Asks a window to close, as its close button would. Never an X-Plane window: X-Plane takes a close message
-    /// to any of its windows, a pop-out too, as "quit X-Plane" and exits at once (2 Oct 2026). False if refused.</summary>
+    /// to any of its windows, a pop-out too, as "quit X-Plane" and exits at once (2 Oct 2026). False if refused, also for
+    /// a window whose owner cannot be told (review SIM-5).</summary>
     public static bool Close(nint hwnd)
     {
-        if (Describe(hwnd) is { } w && string.Equals(w.Process, "X-Plane.exe", StringComparison.OrdinalIgnoreCase))
+        if (Describe(hwnd) is not { } w || MayNotClose(w))
         {
             return false;
         }
@@ -182,6 +182,10 @@ public static class WindowFinder
         Native.PostMessage(hwnd, 0x0010, 0, 0);
         return true;
     }
+
+    /// <summary>An X-Plane window by its process or by its class (X-System), or one whose process cannot be read.</summary>
+    public static bool MayNotClose(WindowInfo w) => w.Process.Length == 0
+        || string.Equals(w.Process, "X-Plane.exe", StringComparison.OrdinalIgnoreCase) || string.Equals(w.ClassName, "X-System", StringComparison.Ordinal);
 
     /// <summary>The window's picture as BGRA pixels (PrintWindow, works for DirectX windows); null if it cannot be read.</summary>
     public static unsafe (byte[] Pixels, int Width, int Height)? Grab(nint hwnd)
@@ -363,7 +367,7 @@ public static class WindowFinder
 
     private static class Native
     {
-        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
+        public const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20, SWP_ASYNCWINDOWPOS = 0x4000;
         public const int GWL_EXSTYLE = -20, DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
         public const long WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
 

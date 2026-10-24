@@ -21,8 +21,6 @@ public sealed class MessageReader
     /// <summary>Bytes dropped while doing so.</summary>
     public long Skipped { get; private set; }
 
-    public void Reset() => _len = 0;
-
     public IReadOnlyList<Message> Feed(ReadOnlySpan<byte> chunk)
     {
         Append(chunk);

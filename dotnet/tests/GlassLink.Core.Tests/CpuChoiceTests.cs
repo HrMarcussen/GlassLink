@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using GlassLink.Core.Platform;
 
 namespace GlassLink.Core.Tests;
@@ -68,7 +69,46 @@ public class CpuChoiceTests
 
         var cores = CpuChoice.Read();
         var logical = cores.SelectMany(c => c.Logical).ToList();
-        Assert.Equal(Math.Min(64, Environment.ProcessorCount), logical.Count);
+        // at least the CPUs this process may use (ProcessorCount counts only those when its affinity is limited, as under
+        // a CI runner or a DMC that pinned itself): Windows lists them all (review CORE-9)
+        Assert.InRange(logical.Count, Math.Min(64, Environment.ProcessorCount), 64);
         Assert.Equal(logical.Count, logical.Distinct().Count());
+    }
+
+    [Fact]
+    public void The_cores_and_their_L3_are_read_from_the_records_windows_writes()
+    {
+        static byte[] Core(ulong mask, byte efficiency, ushort group = 0)
+        {
+            var r = new byte[48];                                    // relation 0, size, then PROCESSOR_RELATIONSHIP
+            BinaryPrimitives.WriteInt32LittleEndian(r.AsSpan(4), r.Length);
+            r[8 + 1] = efficiency;
+            BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(8 + 22), 1);
+            BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8 + 24), mask);
+            BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(8 + 32), group);
+            return r;
+        }
+
+        static byte[] L3(ulong mask, uint size)
+        {
+            var r = new byte[56];                                    // relation 2, size, then CACHE_RELATIONSHIP
+            BinaryPrimitives.WriteInt32LittleEndian(r, 2);
+            BinaryPrimitives.WriteInt32LittleEndian(r.AsSpan(4), r.Length);
+            r[8] = 3;
+            BinaryPrimitives.WriteUInt32LittleEndian(r.AsSpan(8 + 4), size);
+            BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(8 + 30), 1);
+            BinaryPrimitives.WriteUInt64LittleEndian(r.AsSpan(8 + 32), mask);
+            return r;
+        }
+
+        byte[] numa = [1, 0, 0, 0, 16, 0, 0, 0, .. new byte[8]];      // another relation: passed over
+        byte[] raw = [.. Core(0b11, 1), .. numa, .. Core(0b1100, 0), .. Core(0b11_0000, 0, group: 1), .. L3(0b11, 32 << 20), .. L3(0b1100, 96 << 20), 0, 0, 0];
+        var cores = CpuChoice.Parse(raw);                            // review CORE-9: the layout without the PC it runs on
+        Assert.Equal(2, cores.Count);                                // a core of processor group 1 is not one of ours
+        Assert.Equal([0, 1], cores[0].Logical);
+        Assert.Equal((1, 0, 32L << 20), (cores[0].EfficiencyClass, cores[0].Cache, cores[0].CacheSize));
+        Assert.Equal([2, 3], cores[1].Logical);
+        Assert.Equal((0, 1, 96L << 20), (cores[1].EfficiencyClass, cores[1].Cache, cores[1].CacheSize));
+        Assert.Empty(CpuChoice.Parse([1, 2, 3]));                    // too short for a record
     }
 }

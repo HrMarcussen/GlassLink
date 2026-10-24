@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using System.Text.Json.Nodes;
-using GlassLink.Core.Du;
 using GlassLink.Core.Flash;
 
 namespace GlassLink.Dmc;
@@ -25,8 +24,18 @@ public sealed record BoardJob(string Port, string Kind, bool Running, bool Ok, d
 public sealed class BoardSetup(DmcRuntime dmc)
 {
     private readonly object _gate = new();
+    private Thread? _thread;
 
     public BoardJob? Job { get; private set; }
+
+    /// <summary>A board is being written: stopping the DMC now would leave it half-written (review DMC-7).</summary>
+    public bool Installing => Job is { Running: true, Kind: "install" };
+
+    /// <summary>Waits for a running job at most <paramref name="limit"/>; false if it still runs.</summary>
+    public bool WaitIdle(TimeSpan limit) => _thread is not { } t || t.Join(limit);
+
+    /// <summary>What a job does (port, install); the flasher unless a test says otherwise.</summary>
+    public Action<string, bool>? Work { get; init; }
 
     public JsonObject ToJson() => new()
     {
@@ -46,9 +55,10 @@ public sealed class BoardSetup(DmcRuntime dmc)
             }
 
             Job = new BoardJob(port, install ? "install" : "identify", true, false, 0, "connecting to the board's bootloader", null, null);
+            _thread = new Thread(() => (Work ?? Run)(port, install)) { IsBackground = true, Name = "board-setup" };
         }
 
-        new Thread(() => Run(port, install)) { IsBackground = true, Name = "board-setup" }.Start();
+        _thread.Start();
         return true;
     }
 

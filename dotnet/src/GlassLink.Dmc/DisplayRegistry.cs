@@ -31,6 +31,9 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
     private readonly Dictionary<string, DisplayEntry> _entries = [];
     private readonly Dictionary<string, FrameSlot> _slots = [];
     private readonly object _gate = new();
+    // Read without the lock: a capture's frame callback asks for slots (through the DU manager's IsShown), and a capture
+    // being disposed waits for that callback, so the callback must never wait for _gate (review CAP-1, 24 Oct 2026).
+    private volatile IReadOnlyDictionary<string, FrameSlot> _slotView = new Dictionary<string, FrameSlot>();
 
     /// <summary>Told when a display was removed, so DUs that showed it can be unassigned.</summary>
     public Action<string> Removed { get; set; } = _ => { };
@@ -69,13 +72,7 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
         }
     }
 
-    public FrameSlot? Slot(string name)
-    {
-        lock (_gate)
-        {
-            return name.Length > 0 ? _slots.GetValueOrDefault(name) : null;
-        }
-    }
+    public FrameSlot? Slot(string name) => name.Length > 0 ? _slotView.GetValueOrDefault(name) : null;
 
     /// <summary>Displays that have no window right now.</summary>
     public IReadOnlyList<string> MissingDisplays() => All.Where(e => !e.Capture.HasWindow).Select(e => e.Name).ToList();
@@ -194,6 +191,7 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
         lock (_gate)
         {
             _slots.Remove(name);
+            _slotView = new Dictionary<string, FrameSlot>(_slots);
         }
 
         Removed(name);
@@ -253,32 +251,32 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
             return;
         }
 
+        DisplayEntry? old;
         lock (_gate)
         {
             if (!_slots.TryGetValue(name, out var slot))
             {
                 _slots[name] = slot = new FrameSlot(name) { Title = DisplayNames.For(name) };
+                _slotView = new Dictionary<string, FrameSlot>(_slots);
             }
 
-            if (_entries.Remove(name, out var old))
-            {
-                old.Capture.Dispose();                       // never two captures of one display: a leftover one would outlive the DMC
-            }
-
+            _entries.Remove(name, out old);
             _entries[name] = new DisplayEntry(name, slot, new DisplayCapture(name, display, capture, slot, () => shownOnDu(name) || slot.Clients > 0, log,
                 () => Alternative(name)));
         }
+
+        old?.Capture.Dispose();                              // never two captures of one display; closed outside the lock (CAP-1)
     }
 
     private void Stop(string name)
     {
+        DisplayEntry? entry;
         lock (_gate)
         {
-            if (_entries.Remove(name, out var entry))
-            {
-                entry.Capture.Dispose();
-            }
+            _entries.Remove(name, out entry);
         }
+
+        entry?.Capture.Dispose();                            // outside the lock: closing a capture waits for its frame callback
     }
 
     private static JsonArray NextParkingSlot(JsonObject displays)

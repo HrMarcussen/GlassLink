@@ -218,6 +218,44 @@ public class UpdaterTests
     }
 
     [Fact]
+    public void Only_a_checkout_may_take_its_updates_from_another_repository()
+    {
+        // config.json can be written by any program: for an installed copy it would pick the setup program run as administrator
+        var config = new ConfigFile((JsonObject)JsonNode.Parse("""{"updates":{"repository":"someone/fork"}}""")!);
+        using var installed = new Updater("0.6.2", config, _ => { }, new FakeGitHub(r => Answer(r, GoodSums())), AppDir(true));
+        using var checkout = new Updater("0.6.2", config, _ => { }, new FakeGitHub(r => Answer(r, GoodSums())), AppDir(false));
+        Assert.Equal(Updater.DefaultRepository, installed.Repository);
+        Assert.Equal("someone/fork", checkout.Repository);
+    }
+
+    [Fact]
+    public async Task A_setup_program_windows_will_not_start_is_said_and_install_can_be_pressed_again()
+    {
+        var missing = Path.Combine(Directory.CreateTempSubdirectory("glasslink-update-missing").FullName, "gone-setup.exe");
+        Assert.Throws<IOException>(() => Updater.LaunchInstaller(missing, "/SILENT"));      // not a Win32Exception that ends the task
+
+        using var refused = Make("0.6.2", launch: (_, _) => throw new IOException("the setup program could not be started: access denied"));
+        await refused.CheckAsync();
+        Assert.True(refused.BeginInstall());
+        Until(() => refused.State == "idle" && refused.Error.Length > 0, () => $"state {refused.State} error '{refused.Error}'");
+        Assert.Contains("could not be started", refused.Error);
+        Assert.True(refused.CanInstall);
+    }
+
+    [Fact]
+    public void The_signer_of_a_file_names_both_the_publisher_and_who_vouched_for_it()
+    {
+        // the test host is signed by Microsoft; a certificate with the same subject from another authority is another signer
+        var signer = Authenticode.SignerOf(Environment.ProcessPath!);
+        Assert.NotNull(signer);
+        var parts = signer.Split(" | ");
+        Assert.Equal(2, parts.Length);
+        Assert.Contains("Microsoft", parts[0]);
+        Assert.Contains("Microsoft", parts[1]);
+        Assert.Null(Authenticode.SignerOf(Path.Combine(Path.GetTempPath(), "no-such-glasslink-file.exe")));
+    }
+
+    [Fact]
     public async Task A_check_never_throws_on_an_odd_answer_from_github()
     {
         using var odd = Make("0.6.2", answer: _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""[1,2,3]""") });

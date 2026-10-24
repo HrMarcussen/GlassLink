@@ -63,7 +63,6 @@ public static class Wire
 {
     public const int HeaderSize = 16;
     public const int MaxPayload = 4 * 1024 * 1024;
-    public const int UsbPacket = 512;
     public const int OtaChunk = 32 * 1024;
     public const byte ProtocolVersion = 1;
     public const byte Magic0 = (byte)'X';

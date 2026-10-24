@@ -15,6 +15,7 @@ internal sealed class FakeDu : IDuTransport
     public readonly List<Message> Received = [];
     public readonly MemoryStream Flashed = new();
     public bool AnswerInfo = true;
+    public bool AutoReady = true;                        // false: a picture stays "being drawn" until SendReady
     public string InfoJson = "{\"fw\":\"0.5.0\",\"build\":\"abc1234\",\"hw\":\"fake\",\"panel\":[768,768],\"mode\":3,\"caps\":[\"mode\",\"tiles\"],\"slot\":\"ota_0\",\"uptime_s\":5}";
     public int OtaFailAtChunk = -1;
     private int _otaChunks;
@@ -71,10 +72,15 @@ internal sealed class FakeDu : IDuTransport
             {
                 case MessageType.GetInfo when AnswerInfo:
                     _toHost.Add(Wire.Pack(MessageType.Info, Encoding.UTF8.GetBytes(InfoJson)));
+                    _toHost.Add(Wire.Pack(MessageType.Ready));   // like the firmware: INFO, then READY (main.c)
                     break;
                 case MessageType.Frame:
                 case MessageType.Tile:                       // a tile is answered like a frame
-                    _toHost.Add(Wire.Pack(MessageType.Ready, seq: m.Seq));
+                    if (AutoReady)
+                    {
+                        _toHost.Add(Wire.Pack(MessageType.Ready, seq: m.Seq));
+                    }
+
                     break;
                 case MessageType.Ping:
                     _toHost.Add(Wire.Pack(MessageType.Pong, arg: m.Arg));
@@ -102,6 +108,8 @@ internal sealed class FakeDu : IDuTransport
     public void SendStats(string json) => _toHost.Add(Wire.Pack(MessageType.Stats, Encoding.UTF8.GetBytes(json)));
 
     public void SendInfo(string json) => _toHost.Add(Wire.Pack(MessageType.Info, Encoding.UTF8.GetBytes(json)));
+
+    public void SendReady(uint seq = 0) => _toHost.Add(Wire.Pack(MessageType.Ready, seq: seq));
 
     public List<Message> Of(MessageType type)
     {
@@ -207,8 +215,97 @@ public class DuConnectionTests
         var count = du.Of(MessageType.SetAssigned).Count;
         Until(() => du.Of(MessageType.SetAssigned).Count > count);                // and keeps coming (the DMC is there)
 
-        conn.SayBye();
-        Until(() => du.Of(MessageType.Bye).Count == 1);
+        conn.Close(sayBye: true);
+        Assert.Single(du.Of(MessageType.Bye));
+    }
+
+    [Fact]
+    public async Task The_goodbye_is_the_last_thing_a_DU_hears_no_picture_follows_it()
+    {
+        var du = new FakeDu();
+        var pfd = new FrameSlot("pfd");
+        var conn = new DuConnection(du);
+        conn.Start();
+        conn.Source = pfd;
+        Until(() => conn.Info is not null);
+        using var publishing = new CancellationTokenSource();
+        var publisher = Task.Run(() =>                                // pictures keep coming while the DMC quits
+        {
+            while (!publishing.IsCancellationRequested)
+            {
+                pfd.Publish(new byte[] { 1 });
+                Thread.Sleep(2);
+            }
+        });
+        Until(() => du.Of(MessageType.Frame).Count > 5);
+        conn.Close(sayBye: true);
+        publishing.Cancel();
+        await publisher;
+        var all = du.All();
+        Assert.Equal(MessageType.Bye, all[^1].Type);                 // an integrated DU's panel stays off (review CORE-4)
+        Assert.False(conn.Alive);
+    }
+
+    [Fact]
+    public void A_tile_that_moved_and_a_DU_that_restarted_get_the_newest_picture_again()
+    {
+        var du = new FakeDu();
+        var pfd = new FrameSlot("pfd");
+        using var conn = new DuConnection(du);
+        conn.Start();
+        Until(() => conn.Info is not null);
+        pfd.Publish(new byte[] { 7 });
+        conn.SetScreen(null, [new DuConnection.Tile(0, 0, 256, 256)], [pfd]);
+        Until(() => du.Of(MessageType.Tile).Count == 1);
+        conn.SetScreen(null, [new DuConnection.Tile(256, 0, 256, 256)], [pfd]);   // same tile count, another place
+        Until(() => du.Of(MessageType.Tile).Count == 2);              // the DU cleared it: not black until pfd changes (review CORE-1)
+        Assert.Equal(1u, du.Of(MessageType.Tile)[1].Seq);
+
+        du.SendInfo(du.InfoJson.Replace("\"uptime_s\":5", "\"uptime_s\":1"));   // the DU restarted and introduced itself again
+        Until(() => du.Of(MessageType.Tile).Count == 3);
+        Assert.Equal(1u, du.Of(MessageType.Tile)[2].Seq);
+    }
+
+    [Fact]
+    public void Layout_and_sources_change_in_one_step_and_a_single_display_goes_with_it()
+    {
+        var du = new FakeDu();
+        var (pfd, nd) = (new FrameSlot("pfd"), new FrameSlot("nd"));
+        using var conn = new DuConnection(du);
+        conn.Start();
+        conn.Source = pfd;
+        Until(() => conn.Info is not null);
+        conn.SetScreen(null, [new DuConnection.Tile(0, 0, 256, 256), new DuConnection.Tile(256, 0, 256, 256)], [nd, pfd]);
+        Assert.Null(conn.Source);                                      // nothing of the single display behind the layout (review CORE-6)
+        Assert.Equal([nd, pfd], conn.TileSources);                     // together with the layout, no step between (review CORE-5)
+        Assert.Equal(2, conn.Layout.Count);
+        var layouts = du.Of(MessageType.SetLayout).Count;
+        conn.SetScreen(null, [new DuConnection.Tile(0, 0, 256, 256), new DuConnection.Tile(256, 0, 256, 256)], [pfd, nd]);
+        Assert.Equal(layouts, du.Of(MessageType.SetLayout).Count);     // the same layout is not sent again
+        conn.SetScreen(nd, [], []);
+        Assert.Equal((nd, 0), (conn.Source, conn.Layout.Count));
+    }
+
+    [Fact]
+    public void What_a_DU_says_about_itself_is_checked_and_a_failing_listener_does_not_drop_the_link()
+    {
+        static System.Text.Json.JsonElement J(string json) => System.Text.Json.JsonDocument.Parse(json).RootElement;
+        Assert.Equal((0, 0), DuInfo.From(J("""{"panel":[100000,768]}""")) is { } huge ? (huge.PanelWidth, huge.PanelHeight) : (-1, -1));   // review CORE-3
+        Assert.Equal((0, 0), DuInfo.From(J("""{"panel":[0,768]}""")) is { } none ? (none.PanelWidth, none.PanelHeight) : (-1, -1));
+        Assert.Equal((1920, 1080), DuInfo.From(J("""{"panel":[1920,1080]}""")) is { } hd ? (hd.PanelWidth, hd.PanelHeight) : (-1, -1));
+
+        var du = new FakeDu();
+        var log = new List<string>();
+        using var conn = new DuConnection(du, l => { lock (log) { log.Add(l); } });
+        conn.InfoReceived += _ => throw new InvalidOperationException("the manager tripped");
+        conn.Start();
+        Until(() => conn.Info is not null);
+        Thread.Sleep(100);
+        Assert.True(conn.Alive);
+        lock (log)
+        {
+            Assert.Contains(log, l => l.Contains("the manager tripped"));
+        }
     }
 
     [Fact]
@@ -246,6 +343,30 @@ public class DuConnectionTests
         Until(() => conn.Info is not null, 4000);
         Assert.True(conn.Resyncs >= 1);
         Assert.True(du.Of(MessageType.GetInfo).Count >= 2);
+    }
+
+    [Fact]
+    public void Info_is_never_asked_with_a_picture_on_its_way_so_no_second_picture_follows_it()
+    {
+        var du = new FakeDu { AutoReady = false };
+        var pfd = new FrameSlot("pfd");
+        using var conn = new DuConnection(du) { Source = pfd };
+        conn.Start();
+        Until(() => conn.Info is not null);
+        Thread.Sleep(300);                                            // the READY that follows the INFO is read too
+        pfd.Publish(new byte[] { 1 });
+        Until(() => du.Of(MessageType.Frame).Count == 1);             // the DU is drawing it: no READY yet
+        var asked = du.Of(MessageType.GetInfo).Count;
+        conn.AskInfo();                                               // the status page's "info"
+        pfd.Publish(new byte[] { 2 });
+        Thread.Sleep(400);
+        Assert.Equal(asked, du.Of(MessageType.GetInfo).Count);        // held back: its READY would be a second credit
+        Assert.Single(du.Of(MessageType.Frame));                      // and still one picture in flight
+
+        du.SendReady(1);                                              // drawn: picture 2 goes, then the question waits again
+        Until(() => du.Of(MessageType.Frame).Count == 2);
+        du.SendReady(2);
+        Until(() => du.Of(MessageType.GetInfo).Count == asked + 1);   // asked once nothing was on its way
     }
 
     [Fact]

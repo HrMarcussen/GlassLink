@@ -167,29 +167,48 @@ public sealed class PopoutProcedure(ConfigFile config, SimCamera camera, Action<
         }
         finally
         {
-            // The sim's menu opened during the run: the view is put back once it is closed, as a restore sent into the
-            // menu is lost (measured 11 Oct 2026: the camera stayed in the pilot's default view). At most 10 minutes.
-            if (moved && camera.MenuOpen)
+            if (moved)                                       // stopped before the first move: nothing to undo
             {
-                for (var i = 0; camera.MenuOpen && !Quitting() && i < 2400; i++)
-                {
-                    Thread.Sleep(250);
-                }
-
-                if (!camera.MenuOpen)
-                {
-                    Thread.Sleep(1000);                      // back in the cockpit view first
-                }
-            }
-
-            // stopped before the first move: nothing to undo; the user went to an outside view: left there, not pulled back
-            if (moved && camera.InCockpitView)
-            {
-                Restore(oldView, oldZoom, sim.Handle);
+                RestoreWhenBack(oldView, oldZoom, sim.Handle);
             }
         }
 
         return done;
+    }
+
+    /// <summary>Gives the user their view back after a pop-out or a Learn. The sim's menu opened meanwhile: once it is
+    /// closed, as a restore sent into the menu is lost (measured 11 Oct 2026: the camera stayed in the pilot's default
+    /// view); at most 10 minutes, and not while the DMC quits. The user went to an outside view: left there, not pulled back.</summary>
+    public void RestoreWhenBack((int Type, int Index)? view, double? zoom, nint simWindow)
+    {
+        MenuClosed(() => camera.MenuOpen, Quitting, Thread.Sleep);    // still open (quitting, 10 minutes): tried all the same
+        if (camera.InCockpitView)
+        {
+            Restore(view, zoom, simWindow);
+        }
+    }
+
+    /// <summary>Waits while the sim's menu is open (at most 10 minutes, not while <paramref name="quitting"/>); true when it
+    /// is closed, a second after it closed (the cockpit view is back first).</summary>
+    public static bool MenuClosed(Func<bool> menuOpen, Func<bool> quitting, Action<int> sleep)
+    {
+        if (!menuOpen())
+        {
+            return true;
+        }
+
+        for (var i = 0; menuOpen() && !quitting() && i < 2400; i++)
+        {
+            sleep(250);
+        }
+
+        if (menuOpen())
+        {
+            return false;
+        }
+
+        sleep(1000);
+        return true;
     }
 
     /// <summary>Puts the camera into the state a point was recorded in and waits until the picture has stopped moving.
@@ -327,9 +346,9 @@ public sealed class PopoutProcedure(ConfigFile config, SimCamera camera, Action<
         var y = (int)Math.Round(sim.Client.Top + point.Y * sim.Client.Height);
         var before = SimWindows();
         say($"{name}: Right-Alt + click at ({x}, {y})");
-        if (!Input.RightAltClick(sim.Handle, x, y))
+        if (!Input.RightAltClick(sim.Handle, x, y, () => !Stop()))
         {
-            say("the sim window is not in front (another window came up); not clicking");
+            say("not clicking: another window came up, the mouse was moved, or the sim's menu opened");
             return false;
         }
 

@@ -1,10 +1,9 @@
 using System.Buffers.Binary;
-using System.IO.Hashing;
 using System.Text;
 
 namespace GlassLink.Core.Du;
 
-public sealed record FirmwareImage(byte[] Data, string Version, string Project, int Size, uint Crc32, string Path, DateTime Modified)
+public sealed record FirmwareImage(byte[] Data, string Version, int Size, string Path, DateTime Modified)
 {
     /// <summary>Signed by the release workflow: a DU running released firmware takes nothing else.</summary>
     public bool Signed { get; init; }
@@ -68,7 +67,8 @@ public static class Firmware
             throw new InvalidDataException($"image is for project '{project}', expected '{ProjectName}'");
         }
 
-        return new FirmwareImage(data, Text(16, 32), project, data.Length, Crc32.HashToUInt32(data), path, File.GetLastWriteTime(path))
+        // no checksum here: the status page loads the images every 5 s; an update computes its own (DuConnection)
+        return new FirmwareImage(data, Text(16, 32), data.Length, path, File.GetLastWriteTime(path))
         {
             Signed = IsSigned(data),
             MinChipRevision = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(15)),       // esp_image_header_t.min_chip_rev_full
@@ -84,7 +84,6 @@ public static class Firmware
     public static bool IsSigned(ReadOnlySpan<byte> data) =>
         data.Length >= 2 * 4096 && data.Length % 4096 == 0 && data[^4096] == 0xE7 && data[^4095] == 0x02;
 
-    /// <summary>"0.5.0" -> comparable; anything that is not a digit is ignored ("0.5.0-dirty" = 0.5.0).</summary>
     /// <summary>The leading number of each dot-separated part: "1.0.0-rc2" is 1.0.0 (the digits after the dash must not
     /// make it 1.0.2), "0.9.0" is 0.9.0.</summary>
     public static int[] VersionTuple(string version) =>

@@ -67,6 +67,18 @@ public class FlashTests
 
             File.AppendAllText(args, "\n0x9000 ../../secret.bin\n");                // a path out of the folder is refused
             Assert.Throws<InvalidDataException>(() => FlashSet.Load(folder));
+            var sibling = Directory.CreateDirectory(folder + "-evil").FullName;       // a folder whose name starts the same (review CORE-8)
+            try
+            {
+                File.WriteAllBytes(Path.Combine(sibling, "x.bin"), new byte[16]);
+                File.WriteAllText(args, listed + $"\n0x9000 ../{Path.GetFileName(folder)}-evil/x.bin\n");
+                Assert.Throws<InvalidDataException>(() => FlashSet.Load(folder));
+            }
+            finally
+            {
+                Directory.Delete(sibling, true);
+            }
+
             File.WriteAllText(args, "--flash_size 16MB\n0x2000 bootloader/bootloader.bin\n0x3000 partition_table/partition-table.bin\n0x20000 glasslink_du.bin\n");
             Assert.Throws<InvalidDataException>(() => FlashSet.Load(folder));      // the bootloader would be overwritten
         }

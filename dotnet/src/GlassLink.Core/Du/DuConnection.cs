@@ -41,8 +41,11 @@ public sealed record DuInfo(string Firmware, string Build, string Hardware, int 
             return null;
         }
 
+        // a DU is a USB device, not a trusted party: a panel size out of 16..4096 is no panel (the band canvas is made from
+        // it, review CORE-3)
         var (w, h) = (0, 0);
-        if (j.TryGetProperty("panel", out var p) && p.ValueKind == JsonValueKind.Array && p.GetArrayLength() == 2)
+        if (j.TryGetProperty("panel", out var p) && p.ValueKind == JsonValueKind.Array && p.GetArrayLength() == 2
+            && DuJson.Int(p[0]) is >= 16 and <= 4096 && DuJson.Int(p[1]) is >= 16 and <= 4096)
         {
             (w, h) = (DuJson.Int(p[0]), DuJson.Int(p[1]));
         }
@@ -115,6 +118,10 @@ public sealed class DuConnection : IDisposable
     private long _oversizeLogged;
     private int _badChecks, _goodChecks;
     private bool _readyPending;
+    private bool _inFlight;                  // a picture went out and its READY has not come back yet
+    private volatile bool _infoWanted;
+    private volatile bool _resend;           // the DU dropped its pictures (INFO after a restart, "waiting" shown, an update): send again
+    private uint _stateSent;
     private long _assignedSentAt;
     private byte[]? _otaImage;
     private uint? _otaAcked;
@@ -198,6 +205,9 @@ public sealed class DuConnection : IDisposable
     /// displays are best sent as one band instead of a TILE each.</summary>
     public bool SupportsBand => Has("band");
 
+    /// <summary>Asks the DU for INFO again, as soon as no picture is on its way to it (the status page's "info").</summary>
+    public void AskInfo() => _infoWanted = true;
+
     /// <summary>How long after its INFO an unconfirmed image is asked again whether it has confirmed itself (it does a
     /// minute after its start).</summary>
     public int ConfirmRecheckMs { get; init; } = 70_000;
@@ -252,6 +262,30 @@ public sealed class DuConnection : IDisposable
             _screen = new Screen(tiles.Count > 0 ? null : old.Single, [.. tiles], sources, cards);
             SendLayoutLocked();
         }
+    }
+
+    /// <summary>The whole screen in one step: one display (<paramref name="tiles"/> empty) or a layout with the display of
+    /// each tile. Layout and sources change together, so no picture of a display goes to a tile meant for another
+    /// (review CORE-5); the layout goes to the DU only when it changed.</summary>
+    public void SetScreen(IFrameSource? single, IReadOnlyList<Tile> tiles, IReadOnlyList<IFrameSource?> sources, bool cards = false)
+    {
+        lock (_screenGate)
+        {
+            var old = _screen;
+            var each = new IFrameSource?[tiles.Count];
+            for (var i = 0; i < Math.Min(each.Length, sources.Count); i++)
+            {
+                each[i] = sources[i];
+            }
+
+            _screen = new Screen(single, [.. tiles], each, cards);
+            if (!old.Layout.SequenceEqual(_screen.Layout) || old.Cards != cards)
+            {
+                SendLayoutLocked();
+            }
+        }
+
+        SendAssigned();
     }
 
     /// <summary>The display of every tile (null = nothing there yet), in layout order.</summary>
@@ -329,14 +363,17 @@ public sealed class DuConnection : IDisposable
         var screen = _screen;
         var sources = (screen.Layout.Length > 0 ? screen.Sources : [screen.Single]).OfType<IFrameSource>().ToList();
         var state = sources.Count == 0 ? 0u : sources.Any(s => s.Live) ? 1u : 2u;
+        if (state == 1 && _stateSent != 1)
+        {
+            _resend = true;                                  // it showed "waiting" (or nothing) and forgot the picture (review CORE-1)
+        }
+
+        _stateSent = state;
         var names = string.Join(" · ", sources.Select(s => s.Title).Distinct());
         _assignedSentAt = Environment.TickCount64;
         Send(MessageType.SetAssigned, Encoding.UTF8.GetBytes($"{Utf8Prefix(Label, 31)}\n{names}"), arg: state);
         SendPanelPower();
     }
-
-    /// <summary>The DMC is quitting: the DU shows "waiting for the DMC" at once and keeps no picture of this session.</summary>
-    public void SayBye() => Send(MessageType.Bye);
 
     public void Start() => _thread.Start();
 
@@ -408,10 +445,28 @@ public sealed class DuConnection : IDisposable
         Volatile.Write(ref _otaImage, image);
     }
 
-    public void Dispose()
+    public void Dispose() => Close(sayBye: false);
+
+    private int _closed;
+
+    /// <summary>Ends the link. With <paramref name="sayBye"/> (the DMC is quitting) the DU shows "waiting for the DMC" at once
+    /// and keeps no picture of this session (#81): said once the DU's thread has stopped, so no picture can follow the
+    /// goodbye and light an integrated DU's panel again (review CORE-4).</summary>
+    public void Close(bool sayBye)
     {
-        Alive = false;                                   // nobody sends from here on (#31)
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return;
+        }
+
         _stop.Cancel();
+        var stopped = !_thread.IsAlive || _thread.Join(2000);
+        if (sayBye && stopped)
+        {
+            Send(MessageType.Bye);
+        }
+
+        Alive = false;                                   // nobody sends from here on (#31)
         _transport.Dispose();                            // aborts a write in progress and waits for it before freeing the handle
         if (_thread.IsAlive)
         {
@@ -431,16 +486,16 @@ public sealed class DuConnection : IDisposable
             var infoAsked = Environment.TickCount64;
             while (!_stop.IsCancellationRequested && Alive)
             {
-                if (Info is null && Environment.TickCount64 - infoAsked > 2000)
+                // Asked again: when the answer was lost behind the tail of a stale message from an earlier host session;
+                // when a new image may have confirmed itself (a minute after its start, with a host), so the status page
+                // does not keep saying "can still roll back"; and when the page asks. Never with a picture in flight:
+                // the DU answers INFO with a READY too, which would put a second picture on its way (review CORE-2).
+                var since = Environment.TickCount64 - infoAsked;
+                var due = Info is null ? since > 2000
+                    : _infoWanted || InfoJson is { } j && DuJson.Num(j, "confirmed", 1) == 0 && since > ConfirmRecheckMs;
+                if (due && !_inFlight)
                 {
-                    // the answer can be lost behind the tail of a stale message from an earlier host session
-                    Send(MessageType.GetInfo);
-                    infoAsked = Environment.TickCount64;
-                }
-                else if (Info is not null && InfoJson is { } j && DuJson.Num(j, "confirmed", 1) == 0 && Environment.TickCount64 - infoAsked > ConfirmRecheckMs)
-                {
-                    // a new image confirms itself a minute after its start (with a host): asked again, so the status
-                    // page does not keep saying "can still roll back" until the next reconnect
+                    _infoWanted = false;
                     Send(MessageType.GetInfo);
                     infoAsked = Environment.TickCount64;
                 }
@@ -488,7 +543,10 @@ public sealed class DuConnection : IDisposable
         }
         finally
         {
-            Alive = false;
+            if (!_stop.IsCancellationRequested)
+            {
+                Alive = false;                              // stopped by Close: it says goodbye first, then ends the link
+            }
         }
     }
 
@@ -518,8 +576,27 @@ public sealed class DuConnection : IDisposable
                 _tileSeqSent = new uint[screen.Layout.Length];
                 _tileNext = 0;
             }
+            else
+            {
+                // a tile that moved or changed size is cleared by the DU: its newest picture goes again, or it stays black
+                // until its display changes (review CORE-1)
+                for (var i = 0; i < screen.Layout.Length; i++)
+                {
+                    if (screen.Layout[i] != _served.Layout[i] || screen.Cards != _served.Cards)
+                    {
+                        _tileSeqSent[i] = 0;
+                    }
+                }
+            }
 
             _served = screen;
+        }
+
+        if (_resend)
+        {
+            _resend = false;                                 // the DU forgot its pictures: the newest of each goes again
+            Array.Clear(_tileSeqSent);
+            _lastSeqSent = 0;
         }
 
         return screen.Layout.Length > 0 ? ServeTile(screen, waitMs) : screen.Single is { } src && ServeReady(screen, src, waitMs);
@@ -630,6 +707,7 @@ public sealed class DuConnection : IDisposable
         }
         sent(frame.Seq);
         _readyPending = false;
+        _inFlight = true;
         return true;
     }
 
@@ -639,8 +717,10 @@ public sealed class DuConnection : IDisposable
         {
             case MessageType.Ready:
                 _readyPending = true;
+                _inFlight = false;
                 break;
             case MessageType.Info:
+                var before = Info;
                 InfoJson = m.Json();
                 Info = DuInfo.From(InfoJson);
                 if (InfoJson is { } info && DuJson.Num(info, "max_frame") is var max and >= 64 * 1024)
@@ -658,7 +738,19 @@ public sealed class DuConnection : IDisposable
                 }
 
                 SendAssigned();
-                InfoReceived?.Invoke(this);
+                if (before is not null && Info is not null && Info.UptimeSeconds < before.UptimeSeconds)
+                {
+                    _resend = true;                          // the DU restarted under this link: the newest pictures go again
+                }
+                try
+                {
+                    InfoReceived?.Invoke(this);
+                }
+                catch (Exception ex)                         // the manager's trouble is not this link's: it stays up (review CORE-3)
+                {
+                    _log?.Invoke($"DU {Short}: after its INFO: {ex.GetType().Name}: {ex.Message}");
+                }
+
                 break;
             case MessageType.Stats:
                 StatsJson = m.Json();
@@ -793,10 +885,17 @@ public sealed class DuConnection : IDisposable
         {
             Ota = new OtaStatus(OtaState.Error, Ota.Progress, ex.Message);
             _log?.Invoke($"DU {Short}: firmware update failed: {ex.Message}");
+            if (SupportsTiles)
+            {
+                lock (_screenGate)
+                {
+                    SendLayoutLocked();                      // a layout sent during the update was not taken (review CORE-1)
+                }
+            }
         }
         finally
         {
-            _lastSource = null;              // send a fresh frame afterwards
+            _resend = true;                                  // fresh pictures afterwards, also on every tile
         }
     }
 

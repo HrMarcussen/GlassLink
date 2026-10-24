@@ -12,7 +12,7 @@ public sealed record DuStatus(string Serial, string Label, string Display, int T
 /// <summary>
 /// Finds DUs as they are plugged in, gives each its display from the configuration, and carries the user's commands.
 /// A DU is known by its serial number; which display it shows is the DMC's decision, not the DU's (any DU can take
-/// any position in the cockpit). Port of the Python ModuleManager.
+/// any position in the cockpit).
 /// </summary>
 public sealed class DuManager : IDisposable
 {
@@ -60,7 +60,7 @@ public sealed class DuManager : IDisposable
     /// display goes); null = every tile is sent on its own. Set by the DMC (the encoder lives in the capture layer).</summary>
     public Func<string, int, int, IReadOnlyList<BandPart>, IFrameSource>? BandFactory { get; set; }
 
-    public string LastScanError { get; private set; } = "";
+    private string _scanError = "";
 
     public DuManager(ConfigFile config, Func<string, IFrameSource?> display, Func<IReadOnlyList<string>> findPaths,
         Func<string, IDuTransport> open, Action<string>? log = null)
@@ -86,11 +86,16 @@ public sealed class DuManager : IDisposable
         try
         {
             paths = _findPaths();
-            LastScanError = "";
+            _scanError = "";
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
-            LastScanError = ex.Message;
+            if (ex.Message != _scanError)
+            {
+                _log?.Invoke($"looking for DUs failed: {ex.Message}");        // once, not every 2 s (it was only in /status, unread)
+            }
+
+            _scanError = ex.Message;
             return;
         }
 
@@ -247,8 +252,9 @@ public sealed class DuManager : IDisposable
             }
 
             var (w, h) = DisplaySize(display) ?? (768, 768);
-            var tile = new DuConnection.Tile(Math.Max(0, x), Math.Max(0, y), Math.Max(16, Align16(w)), Math.Max(16, Align16(h)));
-            if (tile.X + tile.Width > conn.Info.PanelWidth || tile.Y + tile.Height > conn.Info.PanelHeight)
+            var tile = new DuConnection.Tile(Math.Clamp(x, 0, 65535), Math.Clamp(y, 0, 65535), Math.Max(16, Align16(w)), Math.Max(16, Align16(h)));
+            // in long: a position near int.MaxValue in config.json must not wrap round to a sum that fits (review CORE-7)
+            if ((long)tile.X + tile.Width > conn.Info.PanelWidth || (long)tile.Y + tile.Height > conn.Info.PanelHeight)
             {
                 problems.Add($"{display} {tile.Width}x{tile.Height} at {tile.X},{tile.Y} lies outside the {conn.Info.PanelWidth}x{conn.Info.PanelHeight} screen");
                 continue;
@@ -291,16 +297,18 @@ public sealed class DuManager : IDisposable
                 DropBand(serial);
             }
 
-            if (!conn.Layout.SequenceEqual(wire) || conn.Cards != cards)
+            var newLayout = !conn.Layout.SequenceEqual(wire) || conn.Cards != cards;
+            // layout and sources in one step (review CORE-5); no single display behind it, also when every tile had to be
+            // left out: the old one must not show (review CORE-6)
+            if (newLayout || !conn.TileSources.SequenceEqual(sources) || conn.Source is not null)
             {
-                conn.SetLayout(wire, cards);                 // replaces the single display: no NOT ASSIGNED flash
-                _log?.Invoke($"DU {Short(serial)}: layout {string.Join(", ", layout.Select(l => $"{l.Display} {l.Tile.Width}x{l.Tile.Height} at {l.Tile.X},{l.Tile.Y}"))}" +
-                             $"{(cards ? " (test cards)" : wire.Count == 1 && _bands.ContainsKey(serial) ? $" (as one band {wire[0].Width}x{wire[0].Height} at y {wire[0].Y})" : "")}");
+                conn.SetScreen(null, wire, sources, cards);  // replaces the single display: no NOT ASSIGNED flash
             }
 
-            if (!conn.TileSources.SequenceEqual(sources))
+            if (newLayout)
             {
-                conn.TileSources = sources;
+                _log?.Invoke($"DU {Short(serial)}: layout {string.Join(", ", layout.Select(l => $"{l.Display} {l.Tile.Width}x{l.Tile.Height} at {l.Tile.X},{l.Tile.Y}"))}" +
+                             $"{(cards ? " (test cards)" : wire.Count == 1 && _bands.ContainsKey(serial) ? $" (as one band {wire[0].Width}x{wire[0].Height} at y {wire[0].Y})" : "")}");
             }
 
             _layouts[serial] = layout;
@@ -327,14 +335,9 @@ public sealed class DuManager : IDisposable
             if (Band(info.PanelWidth, info.PanelHeight, [tile]) is { } band)
             {
                 var made = MakeBand(serial, band, [(s.Display, tile)], factory);
-                if (!conn.Layout.SequenceEqual([band]) || conn.Cards)
+                if (!conn.Layout.SequenceEqual([band]) || conn.Cards || !conn.TileSources.SequenceEqual([made]) || conn.Source is not null)
                 {
-                    conn.SetLayout([band]);
-                }
-
-                if (!conn.TileSources.SequenceEqual([made]))
-                {
-                    conn.TileSources = [made];
+                    conn.SetScreen(null, [band], [made]);
                 }
 
                 return;
@@ -342,14 +345,9 @@ public sealed class DuManager : IDisposable
         }
 
         DropBand(serial);
-        if (conn.Layout.Count > 0)
+        if (conn.Layout.Count > 0 || !ReferenceEquals(conn.Source, src))
         {
-            conn.SetLayout([]);
-        }
-
-        if (!ReferenceEquals(conn.Source, src))
-        {
-            conn.Source = src;
+            conn.SetScreen(src, [], []);
         }
     }
 
@@ -715,8 +713,7 @@ public sealed class DuManager : IDisposable
 
         foreach (var conn in connections)                    // outside the gate: a goodbye can wait behind a frame (#28)
         {
-            conn.SayBye();                          // the panels show "waiting for the DMC", not a frozen last picture (#81)
-            conn.Dispose();
+            conn.Close(sayBye: true);               // the panels show "waiting for the DMC", not a frozen last picture (#81)
         }
 
         lock (_gate)

@@ -1,9 +1,10 @@
 using System.IO.Compression;
+using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using GlassLink.Capture;
 using GlassLink.Capture.Windows;
@@ -39,7 +40,7 @@ public static partial class Diagnostics
             files.Add(("logs/crash.log", Tail(crash)));
         }
 
-        return Zip(files, Redactor(Environment.UserName, Environment.MachineName, OwnAddresses(), DnsSuffixes()));
+        return Zip(files, Redactor(Environment.UserName, RequestGuard.MachineNames(), DnsSuffixes()));
     }
 
     /// <summary>The entries as a zip, every text through <paramref name="redact"/> first.</summary>
@@ -58,38 +59,55 @@ public static partial class Diagnostics
         return memory.ToArray();
     }
 
-    /// <summary>Blanks what says who or where the user is: the profile folder in paths (C:\Users\name, also in its
-    /// short 8.3 form), the computer's name, its network domain names, IPv4 addresses (loopback and 0.0.0.0 stay) and
-    /// the PC's own IPv6 addresses. DU serials and display names stay: they are what a helper needs.</summary>
-    public static Func<string, string> Redactor(string user, string machine, IEnumerable<string> ownAddresses, IEnumerable<string> domains)
+    /// <summary>Blanks what says who or where the user is: the profile folder in paths (C:\Users\name, also with a space
+    /// in it or in its short 8.3 form), e-mail addresses, the computer's names, its network domain names (as part of a
+    /// host name, so "lan" or "home" elsewhere stays), IPv4 addresses (loopback and 0.0.0.0 stay) and IPv6 addresses (::1
+    /// and :: stay). DU serials and display names stay: they are what a helper needs. A user name of fewer than
+    /// <see cref="WholeWordUser"/> characters is blanked in paths only: as a word it would mangle the log (review DMC-3, DMC-4).</summary>
+    public static Func<string, string> Redactor(string user, IEnumerable<string> machines, IEnumerable<string> domains)
     {
-        var addresses = ownAddresses.Where(a => a.Contains(':') && a.Length > 4).OrderByDescending(a => a.Length).ToList();
-        var names = domains.Where(d => d.Length > 0).OrderByDescending(d => d.Length).ToList();
+        var pcs = machines.Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(m => m.Length)
+            .Select(m => new Regex($@"\b{Regex.Escape(m)}\b", RegexOptions.IgnoreCase)).ToList();
+        // a domain of several labels (home.lan, fritz.box) as a whole name; one label (lan) only as the last part of a host name
+        var names = domains.Where(d => d.Trim('.').Length > 0).Select(d => d.Trim('.')).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(d => d.Length)
+            .Select(d => new Regex(d.Contains('.') ? $@"(?<![\w-]){Regex.Escape(d)}(?![\w-])" : $@"(?<=[\w-]\.){Regex.Escape(d)}(?![\w-])(?!\.[\w-])",
+                RegexOptions.IgnoreCase)).ToList();
+        var person = user.Length >= WholeWordUser ? new Regex($@"\b{Regex.Escape(user)}\b", RegexOptions.IgnoreCase) : null;
         return text =>
         {
             text = ProfilePath().Replace(text, m => m.Groups[1].Value + "<user>");
-            foreach (var a in addresses)
-            {
-                text = text.Replace(a, "<address>", StringComparison.OrdinalIgnoreCase);
-            }
-
+            text = Email().Replace(text, "<email>");
+            text = Ipv6().Replace(text, m => IPAddress.TryParse(m.Value.Split('%')[0], out var a) && a.AddressFamily == AddressFamily.InterNetworkV6
+                && !a.Equals(IPAddress.IPv6Loopback) && !a.Equals(IPAddress.IPv6Any) ? "<address>" : m.Value);
             text = Ipv4().Replace(text, m => m.Value is "127.0.0.1" or "0.0.0.0" ? m.Value : "<address>");
             foreach (var d in names)
             {
-                text = text.Replace(d, "<domain>", StringComparison.OrdinalIgnoreCase);
+                text = d.Replace(text, "<domain>");
             }
 
-            if (machine.Length > 0)
+            foreach (var pc in pcs)
             {
-                text = Regex.Replace(text, $@"\b{Regex.Escape(machine)}\b", "<pc>", RegexOptions.IgnoreCase);
+                text = pc.Replace(text, "<pc>");
             }
 
-            return user.Length > 2 ? Regex.Replace(text, $@"\b{Regex.Escape(user)}\b", "<user>", RegexOptions.IgnoreCase) : text;
+            return person?.Replace(text, "<user>") ?? text;
         };
     }
 
-    [GeneratedRegex(@"(?i)\b([a-z]:[\\/]+users[\\/]+)[^\\/""'\s]+")]
+    /// <summary>A user name this long or longer is blanked wherever it stands; a shorter one in paths only.</summary>
+    public const int WholeWordUser = 5;
+
+    // the folder name may hold spaces when the path goes on after it; never the characters Windows refuses in a user name
+    [GeneratedRegex(@"(?i)\b([a-z]:[\\/]+users[\\/]+)(?:[^\\/""'\r\n:;|=,+*?<>\[\]]+(?=[\\/])|[^\\/""'\s:;|=,+*?<>\[\]]+)")]
     private static partial Regex ProfilePath();
+
+    [GeneratedRegex(@"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")]
+    private static partial Regex Email();
+
+    // candidates only: what IPAddress.TryParse takes as IPv6 is blanked, so times (14:52:53) and MAC addresses stay
+    [GeneratedRegex(@"(?i)(?<![\w:.])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f.]*(?:%\w+)?(?![\w:])")]
+    private static partial Regex Ipv6();
 
     [GeneratedRegex(@"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b")]
     private static partial Regex Ipv4();
@@ -102,8 +120,8 @@ public static partial class Diagnostics
         system.txt    Windows, .NET, the graphics adapters, the screens, how the DMC runs
         logs/         the DMC's logs of the last three days (and crash.log if there is one)
 
-        The user's name, the computer's name, network names and addresses are replaced with <user>, <pc>, <domain> and
-        <address>. Read it before you share it: nothing here was sent anywhere.
+        The user's name, the computer's name, network names, addresses and e-mail addresses are replaced with <user>,
+        <pc>, <domain>, <address> and <email>. Read it before you share it: nothing here was sent anywhere.
         """;
 
     private static string SystemFacts(DmcRuntime dmc)
@@ -153,11 +171,6 @@ public static partial class Diagnostics
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     }
-
-    /// <summary>Each address as Windows writes it, and a link-local one also without its zone (fe80::1%12 and fe80::1).</summary>
-    private static IEnumerable<string> OwnAddresses() =>
-        NetworkInterface.GetAllNetworkInterfaces().SelectMany(n => n.GetIPProperties().UnicastAddresses).Select(a => a.Address.ToString())
-            .SelectMany(a => a.IndexOf('%') is var zone and > 0 ? new[] { a, a[..zone] } : [a]);
 
     private static IEnumerable<string> DnsSuffixes() =>
         NetworkInterface.GetAllNetworkInterfaces().Select(n => n.GetIPProperties().DnsSuffix).Append(IPGlobalProperties.GetIPGlobalProperties().DomainName);

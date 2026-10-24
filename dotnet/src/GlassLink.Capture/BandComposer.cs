@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using GlassLink.Core.Du;
 using TurboJpegWrapper;
@@ -25,7 +24,7 @@ public sealed class BandComposer : IFrameSource, IDisposable
     private readonly int _intervalMs;
     private readonly Thread _thread;
     private volatile bool _stop;
-    private double _composeMs;
+    private int _ended;                                              // the thread ended, Dispose ran: 2 = the coder may go
     private readonly AutoResetEvent _wake = new(false);
     private readonly bool _finerTimer;
 
@@ -70,9 +69,6 @@ public sealed class BandComposer : IFrameSource, IDisposable
 
     public Frame? WaitNewer(uint afterSeq, int timeoutMs) => _slot.WaitNewer(afterSeq, timeoutMs);
 
-    /// <summary>Milliseconds per band (drawing the changed displays and encoding), smoothed.</summary>
-    public double ComposeMs => Volatile.Read(ref _composeMs);
-
     private void Wake()
     {
         try
@@ -87,6 +83,18 @@ public sealed class BandComposer : IFrameSource, IDisposable
 
     private void Run()
     {
+        try
+        {
+            Compose();
+        }
+        finally
+        {
+            Ended();
+        }
+    }
+
+    private void Compose()
+    {
         var last = 0L;
         while (!_stop)
         {
@@ -99,7 +107,6 @@ public sealed class BandComposer : IFrameSource, IDisposable
                 Thread.Sleep(wait);
             }
 
-            var started = Stopwatch.GetTimestamp();
             var startedMs = Environment.TickCount64;
             var changed = false;
             for (var i = 0; i < _parts.Length; i++)
@@ -129,16 +136,30 @@ public sealed class BandComposer : IFrameSource, IDisposable
                 var jpeg = _encoder.Encode(_canvas, _width, _height, _width * 4);
                 _slot.Publish(jpeg, _width, _height);
             }
-            catch (Exception) when (!_stop)
+            catch (Exception)
             {
                 // an exception on this thread would end the DMC with every capture session open (the AMD driver resets
-                // seen when such a process dies): this band skips the picture, the next change tries again
+                // seen when such a process dies), also while the band stops (review CAP-5): this band skips the picture,
+                // the next change tries again
             }
 
             last = startedMs;                                        // the interval counts from the start: composing takes time too
-            _composeMs = _composeMs * 0.9 + Stopwatch.GetElapsedTime(started).TotalMilliseconds * 0.1;
         }
     }
+
+    /// <summary>The encoder and decoder go only when the thread has ended and Dispose has run, whichever comes last: a
+    /// thread still in the middle of a band after Dispose's wait would otherwise use a freed native coder (review CAP-5).</summary>
+    private void Ended()
+    {
+        if (Interlocked.Increment(ref _ended) == 2)
+        {
+            _wake.Dispose();
+            _encoder.Dispose();
+            _decoder.Dispose();
+        }
+    }
+
+    private bool _disposed;
 
     /// <summary>One display into its box: centred like the DU centres a tile, cut to the box if it is larger.</summary>
     private void Draw(BandPart part, Frame frame)
@@ -185,9 +206,13 @@ public sealed class BandComposer : IFrameSource, IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _stop = true;
-        _wake.Set();
-        _thread.Join(2000);
         foreach (var part in _parts)
         {
             if (part.Source is FrameSlot slot)
@@ -197,15 +222,14 @@ public sealed class BandComposer : IFrameSource, IDisposable
             }
         }
 
+        _wake.Set();
+        _thread.Join(2000);
         if (_finerTimer)
         {
             timeEndPeriod(1);
         }
 
-        _wake.Dispose();
-
-        _encoder.Dispose();
-        _decoder.Dispose();
+        Ended();
     }
 
     [DllImport("winmm.dll")]

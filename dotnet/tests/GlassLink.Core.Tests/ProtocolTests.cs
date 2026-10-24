@@ -77,4 +77,19 @@ public class ProtocolTests
         Assert.Single(got);
         Assert.Equal(MessageType.Pong, got[0].Type);
     }
+
+    [Fact]
+    public void Reading_a_DU_a_stale_host_header_or_an_oversized_one_cannot_swallow_its_READYs()
+    {
+        // the tail of an earlier session: a FRAME header (a host's message) whose payload would take what follows (#34)
+        var stale = Wire.Pack(MessageType.Frame, new byte[40])[..Wire.HeaderSize];
+        var huge = new byte[Wire.HeaderSize];
+        Wire.PackHeader(huge, MessageType.Info, 100_000, 0, 0);          // more than a DU ever sends in one message
+        var stream = stale.Concat(huge).Concat(Wire.Pack(MessageType.Ready, seq: 7)).Concat(Wire.Pack(MessageType.Pong, arg: 3)).ToArray();
+
+        var fromDu = new MessageReader(fromDu: true).Feed(stream);
+        Assert.Equal([MessageType.Ready, MessageType.Pong], fromDu.Select(m => m.Type));     // review CORE-9
+        Assert.Equal(7u, fromDu[0].Seq);
+        Assert.DoesNotContain(new MessageReader().Feed(stream), m => m.Type == MessageType.Ready);   // a plain reader is swallowed
+    }
 }

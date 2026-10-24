@@ -142,24 +142,28 @@ public static class RequestGuard
     public static IReadOnlySet<string> LocalNames()
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "localhost", "127.0.0.1", "::1" };
-        var machine = Environment.MachineName.ToLowerInvariant();
-        names.Add(machine);
-        names.Add(machine + ".local");
+        var machines = MachineNames();
+        foreach (var machine in machines)
+        {
+            names.Add(machine);
+            names.Add(machine + ".local");
+        }
+
         try
         {
-            var domain = IPGlobalProperties.GetIPGlobalProperties().DomainName;
-            if (domain.Length > 0)
+            var suffixes = NetworkInterface.GetAllNetworkInterfaces().Select(n => n.GetIPProperties().DnsSuffix)     // lan, fritz.box: the LAN's DNS
+                .Append(IPGlobalProperties.GetIPGlobalProperties().DomainName).Where(s => s.Length > 0);
+            foreach (var suffix in suffixes)
             {
-                names.Add($"{machine}.{domain}".ToLowerInvariant());
+                foreach (var machine in machines)
+                {
+                    names.Add($"{machine}.{suffix}".ToLowerInvariant());
+                }
             }
 
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 var properties = nic.GetIPProperties();
-                if (properties.DnsSuffix.Length > 0)
-                {
-                    names.Add($"{machine}.{properties.DnsSuffix}".ToLowerInvariant());     // simpc.lan, simpc.fritz.box: the LAN's DNS
-                }
 
                 foreach (var a in properties.UnicastAddresses)
                 {
@@ -175,6 +179,26 @@ public static class RequestGuard
         catch (NetworkInformationException)
         {
             // loopback and the machine name still work
+        }
+
+        return names;
+    }
+
+    /// <summary>This PC's names, lower case: the NetBIOS name (at most 15 characters) and the DNS host name, which is
+    /// longer when the PC's name is (review DMC-2).</summary>
+    public static IReadOnlyList<string> MachineNames()
+    {
+        var names = new List<string> { Environment.MachineName.ToLowerInvariant() };
+        try
+        {
+            if (Dns.GetHostName().ToLowerInvariant() is { Length: > 0 } host && !names.Contains(host))
+            {
+                names.Add(host);
+            }
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            // the NetBIOS name still works
         }
 
         return names;

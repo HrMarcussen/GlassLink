@@ -5,7 +5,7 @@ namespace GlassLink.Dmc;
 
 public sealed record Advice(string Id, string Level, string Tab, string Title, string Detail, IReadOnlyList<string> Steps);
 
-public sealed record GpuFacts(IReadOnlyList<string> Gpus, bool Amd, bool Nvidia, bool AmdFrameGeneration, bool AmdChill, bool AmdFrameLimit);
+public sealed record GpuFacts(bool Amd, bool Nvidia, bool AmdFrameGeneration, bool AmdChill, bool AmdFrameLimit);
 
 public sealed record SimFacts(int? GlassRefresh, string? FrameGeneration);
 
@@ -266,7 +266,7 @@ public sealed class Advisor(Func<GpuFacts>? gpuFacts = null, Func<SimFacts>? sim
             }
             catch (Exception)                                // advice must never break the status page
             {
-                _facts = (new GpuFacts([], false, false, false, false, false), new SimFacts(null, null));
+                _facts = (new GpuFacts(false, false, false, false, false), new SimFacts(null, null));
             }
 
             _factsAt = now;
@@ -278,7 +278,6 @@ public sealed class Advisor(Func<GpuFacts>? gpuFacts = null, Func<SimFacts>? sim
     /// <summary>Graphics cards and the AMD driver switches that matter for pop-outs. Read-only registry access.</summary>
     public static GpuFacts ReadGpuFacts()
     {
-        var gpus = new List<string>();
         bool amd = false, nvidia = false, frameGen = false, chill = false, limit = false;
         using var cls = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
         foreach (var name in cls?.GetSubKeyNames().Where(n => Regex.IsMatch(n, @"^\d{4}$")) ?? [])
@@ -292,7 +291,6 @@ public sealed class Advisor(Func<GpuFacts>? gpuFacts = null, Func<SimFacts>? sim
                     continue;
                 }
 
-                gpus.Add(description);
                 if (Regex.IsMatch(description, "AMD|Radeon", RegexOptions.IgnoreCase))
                 {
                     amd = true;
@@ -308,7 +306,7 @@ public sealed class Advisor(Func<GpuFacts>? gpuFacts = null, Func<SimFacts>? sim
             }
         }
 
-        return new GpuFacts(gpus, amd, nvidia, frameGen, chill, limit);
+        return new GpuFacts(amd, nvidia, frameGen, chill, limit);
 
         static bool Flag(object? value) => value switch
         {

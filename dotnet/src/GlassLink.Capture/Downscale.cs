@@ -2,7 +2,7 @@ namespace GlassLink.Capture;
 
 /// <summary>
 /// Shrinks a BGRA picture so that its longer side is at most <c>maxSize</c> pixels (a display's <c>max_size</c>).
-/// Area averaging, as cv2.INTER_AREA in the Python DMC: every source pixel contributes to the output in proportion
+/// Area averaging, as OpenCV's INTER_AREA: every source pixel contributes to the output in proportion
 /// to the area it covers, so thin lines and small digits fade evenly instead of dropping out. Separable: rows first
 /// into a row buffer of sums, then columns. About 2 ms for 1024x1024 -> 768x768.
 /// </summary>

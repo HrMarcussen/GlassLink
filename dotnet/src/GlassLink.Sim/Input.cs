@@ -29,8 +29,10 @@ public static class Input
         return false;
     }
 
-    /// <summary>Right-Alt + left click at a screen point, the sim's gesture for popping an instrument out.</summary>
-    public static bool RightAltClick(nint simWindow, int x, int y)
+    /// <summary>Right-Alt + left click at a screen point, the sim's gesture for popping an instrument out. False, without
+    /// the click, when another window came up, the cursor is not on the point, or <paramref name="stillWanted"/> says no
+    /// (the sim's menu opened, the cockpit was left) in the moment before the button goes down.</summary>
+    public static bool RightAltClick(nint simWindow, int x, int y, Func<bool>? stillWanted = null)
     {
         if (!BringToFront(simWindow))
         {
@@ -50,9 +52,11 @@ public static class Input
             Key(Native.VK_RMENU, down: true, extended: true);
             altDown = true;
             Thread.Sleep(300);
-            if (Native.GetForegroundWindow() != simWindow)
+            MoveTo(x, y);                                    // aimed again: 0.7 s after the sweep a hand may have moved the mouse (review SIM-2)
+            Thread.Sleep(50);
+            if (Native.GetForegroundWindow() != simWindow || !Near(Cursor, x, y) || stillWanted?.Invoke() == false)
             {
-                return false;                                // another window came up meanwhile: the click would land in it
+                return false;                                // the click would land in another window, elsewhere, or in the menu
             }
 
             Mouse(Native.MOUSEEVENTF_LEFTDOWN);
@@ -138,6 +142,9 @@ public static class Input
     }
 
     public static (int X, int Y) Cursor => Native.GetCursorPos(out var p) ? (p.X, p.Y) : (0, 0);
+
+    /// <summary>The cursor is on the point, give or take the rounding of an absolute move over the virtual desktop.</summary>
+    public static bool Near((int X, int Y) cursor, int x, int y) => Math.Abs(cursor.X - x) <= 2 && Math.Abs(cursor.Y - y) <= 2;
 
     public static bool IsDown(ushort virtualKey) => (Native.GetAsyncKeyState(virtualKey) & 0x8000) != 0;
 

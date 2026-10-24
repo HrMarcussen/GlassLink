@@ -3,8 +3,8 @@ using TurboJpegWrapper;
 namespace GlassLink.Capture;
 
 /// <summary>
-/// BGRA pixels to a baseline JPEG the DU's hardware decoder takes (4:2:0 by default), with libjpeg-turbo, the same
-/// library the Python DMC uses. Measured on a 768x768 PFD picture (i7-8700K): 1.3 ms per frame; SkiaSharp's encoder,
+/// BGRA pixels to a baseline JPEG the DU's hardware decoder takes (4:2:0 by default), with libjpeg-turbo. Measured on
+/// a 768x768 PFD picture (i7-8700K): 1.3 ms per frame; SkiaSharp's encoder,
 /// which is libjpeg-turbo without its assembler routines, took 6.9 ms. One encoder per display: an instance is not
 /// thread-safe.
 /// </summary>

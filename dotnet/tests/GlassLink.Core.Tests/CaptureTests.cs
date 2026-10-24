@@ -86,6 +86,9 @@ public class CaptureTests
         Assert.True(At(70, 24).G < 40 && At(120, 24).G < 40, "black around it");
         band.Dispose();
         Assert.False(raw.WantsPixels);
+        band.Dispose();                                              // twice: no second release of the timer or the coders
+        raw.Publish(new byte[] { 2 }, 48, 48, Solid(48, 48, 0, 0, 255));      // a display that publishes after the band is gone
+        Assert.Null(band.WaitNewer(seq, 100));                       // nothing composed any more, nothing thrown (review CAP-5)
     }
 
     [Fact]
@@ -117,5 +120,32 @@ public class CaptureTests
         Assert.Equal(11, slot.Latest.Jpeg.Span[0]);
         slot.Publish(new byte[] { 1, 2, 3 });                        // a slot nobody reads raw: the JPEG comes ready
         Assert.True(slot.Latest!.Encoded);
+    }
+
+    [Fact]
+    public void An_idle_display_asks_the_compositor_for_a_few_frames_a_second_not_the_full_rate()
+    {
+        var s = new GlassLink.Capture.CaptureSettings(40, 1, 5, 85, true, 0);
+        Assert.Equal(40, GlassLink.Capture.DisplayCapture.CompositorFps(idle: false, s));
+        Assert.Equal(4, GlassLink.Capture.DisplayCapture.CompositorFps(idle: true, s));      // not 40 callbacks to skip (review CAP-4)
+        Assert.Equal(8, GlassLink.Capture.DisplayCapture.CompositorFps(idle: true, s with { IdleFps = 2 }));
+        Assert.Equal(3, GlassLink.Capture.DisplayCapture.CompositorFps(idle: true, s with { Fps = 3 }));   // never above the full rate
+    }
+
+    [Fact]
+    public async Task A_viewer_waits_for_the_next_picture_without_a_thread_and_stops_when_the_dmc_does()
+    {
+        var slot = new FrameSlot("pfd");
+        var waiting = slot.WaitNewerAsync(0, 5000, CancellationToken.None);
+        Assert.False(waiting.IsCompleted);                           // nothing yet: waits, no thread parked (review DMC-6)
+        slot.Publish(new byte[] { 1 });
+        Assert.Equal(1u, (await waiting.WaitAsync(TimeSpan.FromSeconds(2)))!.Seq);
+        Assert.Equal(1u, (await slot.WaitNewerAsync(0, 10, CancellationToken.None))!.Seq);    // already there: at once
+        Assert.Null(await slot.WaitNewerAsync(1, 50, CancellationToken.None));                // nothing newer within the time
+
+        using var stopping = new CancellationTokenSource();
+        var stopped = slot.WaitNewerAsync(1, 60_000, stopping.Token);
+        stopping.Cancel();                                           // the DMC stops: a viewer does not hold it up (review DMC-10)
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped.WaitAsync(TimeSpan.FromSeconds(2)));
     }
 }

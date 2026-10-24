@@ -89,10 +89,10 @@ public sealed class WindowCapture : IDisposable
 
         _poolSize = _item.Size;
         _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_winrtDevice!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 1, _poolSize);
-        _pool.FrameArrived += OnFrameArrived;
-        _item.Closed += OnClosed;
         try
         {
+            _pool.FrameArrived += OnFrameArrived;            // inside: a window gone this moment fails here too (review CAP-6)
+            _item.Closed += OnClosed;
             _session = _pool.CreateCaptureSession(_item);
             _session.IsCursorCaptureEnabled = false;
             if (ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired"))
@@ -204,6 +204,10 @@ public sealed class WindowCapture : IDisposable
         }
 
         var (x, y, w, h) = WindowFinder.ClientCrop(window, size.Width, size.Height);
+        // The frame is held until the work afterwards is done: with one buffer in the pool no second frame (and no second
+        // call of this on another thread) can come meanwhile, which keeps the display's buffers to one writer (review
+        // CAP-4). The surface is not closed (that would close the pool's own buffer), the immediate context is the
+        // device's cached one: nothing here is made per frame that needs releasing (review CAP-6).
         var access = frame.Surface.As<IDirect3DDxgiInterfaceAccess>();
         var texturePointer = access.GetInterface(typeof(ID3D11Texture2D).GUID);
         using var texture = new ID3D11Texture2D(texturePointer);
@@ -268,7 +272,7 @@ public sealed class WindowCapture : IDisposable
             return;
         }
 
-        _winrtDevice = null;
+        _winrtDevice = null;                                 // not closed: frame pools of the stale captures still hold it until disposed
         _device.Dispose();
         _device = null;
         Interlocked.Increment(ref _generation);

@@ -1,4 +1,3 @@
-using GlassLink.Core.Config;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -173,8 +172,7 @@ public sealed class ConfigFile
     }
 }
 
-/// <summary>What the configuration says about one DU (section "modules", keyed by serial).</summary>
-/// <summary>A DU's entry in the configuration. <c>Tiles</c> (display -> position on the DU's screen, in the order the
+/// <summary>A DU's entry in the configuration (section "modules", keyed by serial). <c>Tiles</c> (display -> position on the DU's screen, in the order the
 /// tiles are numbered) puts the DU into tile mode, where <c>Display</c> is ignored; <c>Screen</c> is the HDMI mode
 /// the DU is asked for (null = left as it is).</summary>
 public sealed record DuSettings(string Display, string Label, int Brightness, int? Rotation, int? Screen, IReadOnlyList<(string Display, int X, int Y)> Tiles)

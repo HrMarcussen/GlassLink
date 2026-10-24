@@ -76,9 +76,12 @@ public sealed class Learner(ConfigFile config, SimCamera camera, Action<string> 
     /// <summary>Cancels a running Learn and waits (bounded) until the user's view is back: for the DMC quitting (#39).</summary>
     public void CancelAndWait(int timeoutMs = 15_000)
     {
+        _quitting = true;                                    // no waiting for the sim's menu to close before the view goes back
         Cancel();
         _thread?.Join(timeoutMs);
     }
+
+    private volatile bool _quitting;
 
     public void Cancel()
     {
@@ -96,7 +99,8 @@ public sealed class Learner(ConfigFile config, SimCamera camera, Action<string> 
 
     private void Run(string display, string view, CancellationToken cancel)
     {
-        var procedure = new PopoutProcedure(config, camera, Say);
+        // a Cancel, the sim's menu or an outside view also stops the camera settling (review SIM-1)
+        var procedure = new PopoutProcedure(config, camera, Say) { Stop = () => cancel.IsCancellationRequested || !camera.InCockpit };
         ((int Type, int Index)? View, double? Zoom, nint Sim)? restore = null;
         LearnState? result = null;                           // shown only when the user's view is back (#38)
         PauseAuto(true);
@@ -120,6 +124,17 @@ public sealed class Learner(ConfigFile config, SimCamera camera, Action<string> 
             var spec = view == "copilot" ? profile?.CopilotCamera ?? CameraSpec.Copilot : CameraSpec.PilotReset;
             restore = (camera.View, camera.Zoom, sim.Handle);
             procedure.ApplyCamera(spec, zoom, sim.Handle);
+            if (cancel.IsCancellationRequested)
+            {
+                result = new LearnState("cancelled", display, "cancelled", null);
+                return;
+            }
+
+            if (!camera.InCockpit)
+            {
+                throw new InvalidOperationException("the sim's menu opened or the cockpit view was left while the camera was set: try again");
+            }
+
             sim = PopoutProcedure.SimMainWindow() ?? sim;
 
             if (WindowFinder.Find(new WindowMatch(PopoutProcedure.SimProcess, null, null, PopoutProcedure.TitlePrefix + display, null, null)) is { } open)
@@ -185,8 +200,9 @@ public sealed class Learner(ConfigFile config, SimCamera camera, Action<string> 
                 State = new LearnState("restoring", display, "bringing your view back", State.Point);
                 try
                 {
-                    // restore messages go to the log only: they must not replace the result (#38)
-                    new PopoutProcedure(config, camera, m => log($"learn: {m}")).Restore(r.View, r.Zoom, r.Sim);
+                    // restore messages go to the log only: they must not replace the result (#38); after the sim's menu,
+                    // and not into an outside view the user chose, as after a pop-out (review SIM-1)
+                    new PopoutProcedure(config, camera, m => log($"learn: {m}")) { Quitting = () => _quitting }.RestoreWhenBack(r.View, r.Zoom, r.Sim);
                 }
                 catch (Exception ex)
                 {

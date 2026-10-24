@@ -12,7 +12,7 @@ namespace GlassLink.Dmc;
 /// <summary>Everything the DMC consists of, wired together: configuration, displays, DUs, the sim link, advice.</summary>
 public sealed class DmcRuntime : IDisposable
 {
-    private readonly Queue<string> _logTail = new();
+    private readonly object _logGate = new();
 
     public DmcRuntime(string configPath)
     {
@@ -195,7 +195,7 @@ public sealed class DmcRuntime : IDisposable
         Console.WriteLine(line);
         try
         {
-            lock (_logTail)                                  // also to a file: a tray program has no console
+            lock (_logGate)                                  // also to a file: a tray program has no console
             {
                 Directory.CreateDirectory(Path.Combine(Root, "logs"));
                 File.AppendAllText(Path.Combine(Root, "logs", $"dmc-{DateTime.Now:yyyy-MM-dd}.log"), line + Environment.NewLine);
@@ -203,23 +203,6 @@ public sealed class DmcRuntime : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-        }
-
-        lock (_logTail)
-        {
-            _logTail.Enqueue(line);
-            while (_logTail.Count > 200)
-            {
-                _logTail.Dequeue();
-            }
-        }
-    }
-
-    public IReadOnlyList<string> LogTail()
-    {
-        lock (_logTail)
-        {
-            return [.. _logTail];
         }
     }
 
@@ -264,9 +247,9 @@ public sealed class DmcRuntime : IDisposable
 
                     du.BeginUpdate(image.Data);
                 }
-                catch (InvalidDataException ex)
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
                 {
-                    throw new DisplayException(ex.Message);
+                    throw new DisplayException(ex.Message);          // a missing or locked image: said, not a bare 500 (DMC-8)
                 }
 
                 break;
@@ -274,7 +257,7 @@ public sealed class DmcRuntime : IDisposable
                 du.Reboot();
                 break;
             case "info":
-                du.Send(GlassLink.Core.Protocol.MessageType.GetInfo);
+                du.AskInfo();
                 break;
             default:
                 throw new DisplayException($"unknown command '{command}'");
@@ -285,6 +268,9 @@ public sealed class DmcRuntime : IDisposable
 
     private bool _disposed;
 
+    /// <summary>The longest a stop waits for a board being written (a whole flash set takes well under a minute).</summary>
+    public static readonly TimeSpan BoardWriteLimit = TimeSpan.FromMinutes(2);
+
     public void Dispose()
     {
         if (_disposed)
@@ -294,6 +280,16 @@ public sealed class DmcRuntime : IDisposable
 
         _disposed = true;
         Log("stopping");
+        if (Boards.Installing)
+        {
+            Log("stopping: waiting for the board being set up to be written completely");
+        }
+
+        if (!Boards.WaitIdle(BoardWriteLimit))                // a half-written board would not start (review DMC-7)
+        {
+            Log("stopping: the board was not done in time: set it up again");
+        }
+
         Learner.CancelAndWait();                             // a Learn in progress brings the user's view back first (#39)
         Auto?.Dispose();                                     // and a running pop-out stops after its current display
         XPlaneAuto?.Dispose();
@@ -362,15 +358,9 @@ public sealed class DmcRuntime : IDisposable
     {
         var section = Config.Read(root => root["process"]?.DeepClone() as JsonObject);
         var priority = section?["priority"].Text() ?? "below_normal";
-        var me = System.Diagnostics.Process.GetCurrentProcess();
-        me.PriorityClass = priority switch
-        {
-            "normal" => ProcessPriorityClass.Normal,
-            "idle" => ProcessPriorityClass.Idle,
-            _ => ProcessPriorityClass.BelowNormal,
-        };
-
-        var count = Math.Min(64, Environment.ProcessorCount);
+        using var me = System.Diagnostics.Process.GetCurrentProcess();
+        // every CPU of group 0, not only those this process may use now (ProcessorCount counts those: review CORE-9)
+        var count = Math.Min(64, Math.Max(Environment.ProcessorCount, CpuChoice.Read().SelectMany(c => c.Logical).DefaultIfEmpty(-1).Max() + 1));
         var (cpus, why) = section?["affinity"] switch
         {
             JsonArray { Count: 0 } => ([], "all CPUs"),
@@ -378,11 +368,37 @@ public sealed class DmcRuntime : IDisposable
             JsonValue v when v.GetValueKind() == System.Text.Json.JsonValueKind.String && v.GetValue<string>() != "auto" => ([], "all CPUs"),
             _ => CpuChoice.Auto(CpuChoice.Read()) is var auto ? (auto.Cpus, auto.Why) : ([], ""),
         };
-        if (cpus.Length > 0)
+        if (Apply(me, priority, cpus) is { } refused)
         {
-            me.ProcessorAffinity = (nint)cpus.Aggregate(0L, (mask, cpu) => mask | (1L << cpu));
+            Log($"the DMC's priority and CPUs could not be set: {refused}");
+            return ("as started", [], $"not set: {refused}");
         }
 
         return (priority, cpus, why);
+    }
+
+    /// <summary>Sets a process's priority and CPUs; null when done, else why Windows refused. A job object or a policy may
+    /// keep a process from choosing: it then runs as it was started instead of not starting at all (review DMC-12).</summary>
+    public static string? Apply(Process process, string priority, int[] cpus)
+    {
+        try
+        {
+            process.PriorityClass = priority switch
+            {
+                "normal" => ProcessPriorityClass.Normal,
+                "idle" => ProcessPriorityClass.Idle,
+                _ => ProcessPriorityClass.BelowNormal,
+            };
+            if (cpus.Length > 0)
+            {
+                process.ProcessorAffinity = (nint)cpus.Aggregate(0L, (mask, cpu) => mask | (1L << cpu));
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return ex.Message;
+        }
     }
 }

@@ -11,6 +11,8 @@ using GlassLink.Core.Du;
 using GlassLink.Sim;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace GlassLink.Dmc;
 
@@ -144,7 +146,7 @@ public static partial class Api
             dmc.Displays.Remove(name);
             return Json(new JsonObject { ["removed"] = name });
         }));
-        app.MapPost("/displays/{name}/learn", async (string name, HttpRequest request) =>
+        app.MapPost("/displays/{name}/learn", async (string name, HttpRequest request) => await Guarded(async () =>
         {
             try
             {
@@ -156,7 +158,7 @@ public static partial class Api
             {
                 return Plain(409, ex.Message);
             }
-        });
+        }));
         app.MapPost("/learn/cancel", () =>
         {
             dmc.Learner.Cancel();
@@ -190,8 +192,8 @@ public static partial class Api
             await dmc.Updater.CheckAsync();
             return Json(dmc.Updater.ToJson());
         });
-        app.MapPost("/update/install", () => dmc.Updater.BeginInstall()
-            ? Results.Json(dmc.Updater.ToJson(), statusCode: 202)
+        app.MapPost("/update/install", () => dmc.Boards.Installing ? Plain(409, BoardBusy)
+            : dmc.Updater.BeginInstall() ? Results.Json(dmc.Updater.ToJson(), statusCode: 202)
             : Plain(409, dmc.Updater.Error));
         app.MapPost("/update/settings", async (HttpRequest request) => await Guarded(async () =>
         {
@@ -212,7 +214,7 @@ public static partial class Api
         }
 
         app.MapGet("/popout/settings", () => Json(PopoutJson()));
-        app.MapPost("/popout/settings", async (HttpRequest request) =>
+        app.MapPost("/popout/settings", async (HttpRequest request) => await Guarded(async () =>
         {
             var body = await Body(request);
             if (body["auto"] is { } auto)                   // the switch on the Setup tab: only what is sent changes
@@ -250,7 +252,7 @@ public static partial class Api
 
             dmc.Config.Update(root => ConfigFile.Section(root, "popout")["camera_restore_key"] = key.Length > 0 ? key : null);
             return Json(PopoutJson());
-        });
+        }));
 
         // -- stopping: only from this PC ------------------------------------------------------------------------
         app.MapPost("/shutdown", (HttpContext http) =>
@@ -258,6 +260,11 @@ public static partial class Api
             if (http.Connection.RemoteIpAddress is not { } ip || !IPAddress.IsLoopback(ip))
             {
                 return Results.StatusCode(403);
+            }
+
+            if (dmc.Boards.Installing)
+            {
+                return Plain(409, BoardBusy);                // --quit and the setup program say so instead of cutting it off
             }
 
             shutdown();
@@ -286,10 +293,10 @@ public static partial class Api
             ["firmware_version"] = dmc.FirmwareVersion,
             ["update"] = dmc.Updater.ToJson(),
             ["firmware_image"] = FirmwareSummary(dmc),
+            ["firmware_image_p4v3"] = FirmwareSummary(dmc, v3: true),
             ["process"] = new JsonObject { ["priority"] = dmc.Process.Priority, ["affinity"] = new JsonArray([.. dmc.Process.Affinity.Select(c => (JsonNode)c)]), ["affinity_why"] = dmc.Process.Why },
             ["displays"] = Displays(dmc),
             ["modules"] = Modules(dmc),
-            ["usb"] = new JsonObject { ["enabled"] = true, ["scan_error"] = dmc.Dus.LastScanError },
             ["brightness"] = new JsonObject
             {
                 ["enabled"] = dmc.BrightnessEnabled, ["source"] = sim.Id == "xplane" ? "x-plane" : "simconnect", ["running"] = brightness.Running, ["aircraft"] = brightness.Aircraft,
@@ -403,7 +410,6 @@ public static partial class Api
                 ["layout"] = new JsonArray([.. d.Layout.Select(l => (JsonNode)new JsonObject { ["display"] = l.Display, ["x"] = l.Tile.X, ["y"] = l.Tile.Y, ["w"] = l.Tile.Width, ["h"] = l.Tile.Height })]),
                 ["cards"] = d.Cards,
                 ["layout_problem"] = d.LayoutProblem.Length > 0 ? d.LayoutProblem : null,
-                ["log_tail"] = new JsonArray(),
             };
         }
 
@@ -416,7 +422,7 @@ public static partial class Api
         return new JsonObject { ["status"] = s.Status, ["display"] = s.Display, ["detail"] = s.Detail, ["point"] = s.Point is { } p ? new JsonArray(p[0], p[1]) : null };
     }
 
-    private static (JsonObject Value, long At) _firmware = (new JsonObject(), long.MinValue / 2);
+    private static (JsonObject Value, long At) _firmware = (new JsonObject(), long.MinValue / 2), _firmwareP4v3 = (new JsonObject(), long.MinValue / 2);
 
     /// <summary>A newer GlassLink on GitHub, announced where the other advice is (#76).</summary>
     private static IEnumerable<Advice> UpdateAdvice(DmcRuntime dmc)
@@ -430,27 +436,31 @@ public static partial class Api
         }
     }
 
-    private static JsonObject FirmwareSummary(DmcRuntime dmc)
+    /// <summary>The image offered to the DUs with a v1.x chip (<paramref name="v3"/> false) or a v3.x one, read at most every
+    /// 5 s. No path: the status page is open to the LAN, and a path names the user (review WEB).</summary>
+    private static JsonObject FirmwareSummary(DmcRuntime dmc, bool v3 = false)
     {
         lock (typeof(Api))
         {
-            if (Environment.TickCount64 - _firmware.At > 5000)
+            var cached = v3 ? _firmwareP4v3 : _firmware;
+            if (Environment.TickCount64 - cached.At > 5000)
             {
                 JsonObject summary;
                 try
                 {
-                    var image = Firmware.Load(dmc.FirmwareImagePath);
-                    summary = new JsonObject { ["available"] = true, ["version"] = image.Version, ["size"] = image.Size, ["modified"] = image.Modified.ToString("yyyy-MM-dd HH:mm"), ["path"] = image.Path };
+                    var image = Firmware.Load(dmc.FirmwareImagePathFor(v3 ? 300 : null));
+                    summary = new JsonObject { ["available"] = true, ["version"] = image.Version, ["size"] = image.Size, ["modified"] = image.Modified.ToString("yyyy-MM-dd HH:mm") };
                 }
                 catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
                 {
                     summary = new JsonObject { ["available"] = false, ["error"] = ex.Message };
                 }
 
-                _firmware = (summary, Environment.TickCount64);
+                cached = (summary, Environment.TickCount64);
+                (_firmware, _firmwareP4v3) = v3 ? (_firmware, cached) : (cached, _firmwareP4v3);
             }
 
-            return (JsonObject)_firmware.Value.DeepClone();
+            return (JsonObject)cached.Value.DeepClone();
         }
     }
 
@@ -470,16 +480,17 @@ public static partial class Api
         var quality = int.TryParse(http.Request.Query["quality"], out var q) ? Math.Clamp(q, 20, 100) : 0;
         using var lighter = Transcoder.Wanted(max, quality) ? new Transcoder(max, quality) : null;
         using var socket = await http.WebSockets.AcceptWebSocketAsync();
+        using var ends = Ends(http);
         var viewer = slot.AddViewer(ViewerOf(http));
         try
         {
             var hello = new JsonObject { ["type"] = "hello", ["name"] = name, ["size"] = new JsonArray(slot.Width, slot.Height), ["version"] = dmc.Version };
-            await socket.SendAsync(Encoding.UTF8.GetBytes(hello.ToJsonString()), WebSocketMessageType.Text, true, http.RequestAborted);
+            await socket.SendAsync(Encoding.UTF8.GetBytes(hello.ToJsonString()), WebSocketMessageType.Text, true, ends.Token);
             var buffer = new byte[64];
             uint last = 0;
             while (socket.State == WebSocketState.Open)
             {
-                var received = await socket.ReceiveAsync(buffer, http.RequestAborted);
+                var received = await socket.ReceiveAsync(buffer, ends.Token);
                 if (received.MessageType == WebSocketMessageType.Close)
                 {
                     break;
@@ -491,10 +502,9 @@ public static partial class Api
                 }
 
                 Frame? frame = null;
-                while (frame is null && socket.State == WebSocketState.Open && !http.RequestAborted.IsCancellationRequested)
+                while (frame is null && socket.State == WebSocketState.Open)
                 {
-                    var after = last;
-                    frame = await Task.Run(() => slot.WaitNewer(after, 1000));
+                    frame = await slot.WaitNewerAsync(last, 1000, ends.Token);
                 }
 
                 if (frame is null)
@@ -507,7 +517,7 @@ public static partial class Api
                 BinaryPrimitives.WriteUInt32LittleEndian(message, frame.Seq);
                 BinaryPrimitives.WriteUInt32LittleEndian(message.AsSpan(4), (uint)(Environment.TickCount64 & 0xFFFFFFFF));
                 jpeg.CopyTo(message.AsMemory(8));
-                await socket.SendAsync(message, WebSocketMessageType.Binary, true, http.RequestAborted);
+                await socket.SendAsync(message, WebSocketMessageType.Binary, true, ends.Token);
                 last = frame.Seq;
             }
         }
@@ -519,6 +529,10 @@ public static partial class Api
             viewer.Dispose();
         }
     }
+
+    /// <summary>A viewer stream ends when its client goes or the DMC stops: a stop does not wait for open viewers (review DMC-10).</summary>
+    private static CancellationTokenSource Ends(HttpContext http) => CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted,
+        http.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None);
 
     private static string ViewerOf(HttpContext http) =>
         ViewerNames.Describe(http.Request.Headers.UserAgent.ToString(), http.Connection.RemoteIpAddress is { } ip && System.Net.IPAddress.IsLoopback(ip));
@@ -534,22 +548,22 @@ public static partial class Api
         const string boundary = "glasslinkframe";
         http.Response.ContentType = $"multipart/x-mixed-replace; boundary={boundary}";
         http.Response.Headers.CacheControl = "no-cache, no-store";
+        using var ends = Ends(http);
         var viewer = slot.AddViewer(ViewerOf(http));
         try
         {
             uint last = 0;
-            while (!http.RequestAborted.IsCancellationRequested)
+            while (!ends.IsCancellationRequested)
             {
-                var after = last;
-                if (await Task.Run(() => slot.WaitNewer(after, 1000)) is not { } frame)
+                if (await slot.WaitNewerAsync(last, 1000, ends.Token) is not { } frame)
                 {
                     continue;
                 }
 
-                await http.Response.Body.WriteAsync(Encoding.ASCII.GetBytes($"--{boundary}\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Jpeg.Length}\r\n\r\n"), http.RequestAborted);
-                await http.Response.Body.WriteAsync(frame.Jpeg, http.RequestAborted);
-                await http.Response.Body.WriteAsync("\r\n"u8.ToArray(), http.RequestAborted);
-                await http.Response.Body.FlushAsync(http.RequestAborted);
+                await http.Response.Body.WriteAsync(Encoding.ASCII.GetBytes($"--{boundary}\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Jpeg.Length}\r\n\r\n"), ends.Token);
+                await http.Response.Body.WriteAsync(frame.Jpeg, ends.Token);
+                await http.Response.Body.WriteAsync("\r\n"u8.ToArray(), ends.Token);
+                await http.Response.Body.FlushAsync(ends.Token);
                 last = frame.Seq;
             }
         }
@@ -563,6 +577,8 @@ public static partial class Api
     }
 
     // -- helpers ---------------------------------------------------------------------------------------------
+    private const string BoardBusy = "a board is being set up: wait until it is written (a half-written board does not start)";
+
     /// <summary>Errors are plain text: the status page shows them to the user as they are.</summary>
     private static IResult Plain(int status, string message) => Results.Text(message, "text/plain; charset=utf-8", Encoding.UTF8, status);
 
@@ -570,9 +586,11 @@ public static partial class Api
 
     private static string? Str(JsonNode? node) => node is not null && node.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() : null;
 
-    private static async Task<JsonObject> Body(HttpRequest request)
+    /// <summary>The JSON object a POST sent; empty when there is none. A body sent in chunks has no Content-Length and is
+    /// read all the same (review DMC-13).</summary>
+    public static async Task<JsonObject> Body(HttpRequest request)
     {
-        if (request.ContentLength is null or 0)
+        if (request.ContentLength is 0)
         {
             return [];
         }
@@ -587,15 +605,17 @@ public static partial class Api
         }
     }
 
-    private static async Task<IResult> Guarded(Func<Task<IResult>> action)
+    /// <summary>A change that fails says why in words: a wrong value (400) or a configuration that could not be saved (500,
+    /// e.g. config.json open in an editor that locks it), never an empty 500 (review DMC-8).</summary>
+    public static async Task<IResult> Guarded(Func<Task<IResult>> action)
     {
         try
         {
             return await action();
         }
-        catch (DisplayException ex)
+        catch (Exception ex) when (ex is DisplayException or IOException or UnauthorizedAccessException)
         {
-            return Plain(400, ex.Message);
+            return Failed(ex);
         }
     }
 
@@ -605,9 +625,12 @@ public static partial class Api
         {
             return action();
         }
-        catch (DisplayException ex)
+        catch (Exception ex) when (ex is DisplayException or IOException or UnauthorizedAccessException)
         {
-            return Plain(400, ex.Message);
+            return Failed(ex);
         }
     }
+
+    private static IResult Failed(Exception ex) =>
+        ex is DisplayException ? Plain(400, ex.Message) : Plain(500, $"the change could not be saved: {ex.Message}");
 }

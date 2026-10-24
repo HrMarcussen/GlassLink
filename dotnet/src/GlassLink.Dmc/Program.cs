@@ -9,12 +9,11 @@
 // simulator"): for the installer's task and the uninstaller.
 //
 // Only one DMC can run at a time (the DUs and the port are its alone). Stop it from the tray menu, with POST /shutdown, or with
-// `python tools/stop_server.py`.
+// `GlassLink.exe --quit`.
 
 using GlassLink.Core.Config;
 using System.Globalization;
 using System.Text.Json.Nodes;
-using System.Windows.Forms;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -153,7 +152,8 @@ internal static class Program
         app.Use(RequestGuard.SecurityHeaders());
         app.Use(RequestGuard.Middleware(                     // who may change what (#1): see RequestGuard
             () => dmc.Config.Read(root => root["server"]?["allow_lan_control"] is { } v && v.GetValueKind() == System.Text.Json.JsonValueKind.True), dmc.Log));
-        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
+        // a viewer whose device left the Wi-Fi without closing is dropped after at most 30 s, and the display with it (review DMC-10)
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15), KeepAliveTimeout = TimeSpan.FromSeconds(15) });
         Api.Map(app, dmc, () => app.Lifetime.StopApplication());
 
         try

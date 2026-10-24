@@ -97,7 +97,10 @@ public sealed class Updater : IDisposable
 
     public bool Enabled => _config.Read(root => (root["updates"] as JsonObject)?["check"] is not { } c || c.GetValueKind() != System.Text.Json.JsonValueKind.False);
 
-    public string Repository => _config.Read(root => (root["updates"] as JsonObject)?["repository"].Text()) is { Length: > 0 } r ? r : DefaultRepository;
+    /// <summary>Where updates come from. Only a checkout may name another repository (a fork): config.json can be written by
+    /// any program the user runs, and for an installed copy it would choose the setup program that the user then lets
+    /// run as administrator (review DMC-1; SECURITY.md).</summary>
+    public string Repository => !Installed && _config.Read(root => (root["updates"] as JsonObject)?["repository"].Text()) is { Length: > 0 } r ? r : DefaultRepository;
 
     /// <summary>Where this repository's release files are downloaded from: nothing else is fetched or run.</summary>
     public string DownloadPrefix => $"https://github.com/{Repository}/releases/download/";
@@ -291,7 +294,7 @@ public sealed class Updater : IDisposable
             .ToDictionary(g => g.Key, g => g.First()[0], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The setup program asks for administrator rights; cancelling that prompt is not an error.</summary>
-    private static bool LaunchInstaller(string file, string arguments)
+    public static bool LaunchInstaller(string file, string arguments)
     {
         try
         {
@@ -301,6 +304,11 @@ public sealed class Updater : IDisposable
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)          // ERROR_CANCELLED: "No" at the UAC prompt
         {
             return false;
+        }
+        catch (Win32Exception ex)
+        {
+            // e.g. an antivirus took the download away, or a policy refuses it: said, and Install can be tried again (DMC-5)
+            throw new IOException($"the setup program could not be started: {ex.Message}", ex);
         }
     }
 
@@ -343,13 +351,14 @@ public sealed class Updater : IDisposable
 /// <summary>Authenticode through Windows itself (WinVerifyTrust), no third-party code.</summary>
 public static class Authenticode
 {
-    /// <summary>The subject of the certificate that signed the file; null when it is not signed.</summary>
+    /// <summary>Who signed the file: the certificate's subject and issuer (the same name from another authority is another
+    /// publisher, review DMC-11; a renewed certificate keeps both); null when it is not signed.</summary>
     public static string? SignerOf(string file)
     {
         try
         {
 #pragma warning disable SYSLIB0057                            // the signer of a signed file, not a certificate file to load
-            return File.Exists(file) ? X509Certificate.CreateFromSignedFile(file).Subject : null;
+            return File.Exists(file) && X509Certificate.CreateFromSignedFile(file) is var cert ? $"{cert.Subject} | {cert.Issuer}" : null;
 #pragma warning restore SYSLIB0057
         }
         catch (CryptographicException)

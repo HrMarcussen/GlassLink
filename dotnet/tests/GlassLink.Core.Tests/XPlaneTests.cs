@@ -119,6 +119,14 @@ public class XPlaneTests
         Assert.True(sim.ClosePopout("pfd", window));                         // by the aircraft's command, never a close message
         Assert.Equal(["AirbusFBW/PopUpPFD1"], fake.Activated);
         Assert.False(sim.ClosePopout("mcdu", window));
+
+        // a close message would quit X-Plane: refused by process, by class when the process cannot be read, and for a
+        // window whose owner cannot be told at all (review SIM-5)
+        Assert.True(GlassLink.Capture.Windows.WindowFinder.MayNotClose(window));
+        Assert.True(GlassLink.Capture.Windows.WindowFinder.MayNotClose(window with { Process = "" }));
+        Assert.True(GlassLink.Capture.Windows.WindowFinder.MayNotClose(window with { Process = "", ClassName = "AceApp" }));
+        Assert.False(GlassLink.Capture.Windows.WindowFinder.MayNotClose(window with { Process = "FlightSimulator2024.exe", ClassName = "AceApp" }));
+        Assert.False(GlassLink.Capture.Windows.WindowFinder.Close(0));       // no window: nothing posted
     }
 
     [Fact]
@@ -138,6 +146,14 @@ public class XPlaneTests
         Assert.False(sim.DuDark("pfd"));
         Assert.True(sim.DuDark("nd"));
         Assert.Null(sim.DuDark("mcdu"));                                      // no rule: the panel stays on
+
+        fake.Values.Remove("AirbusFBW/DUBrightness");                         // X-Plane stops answering for it (503)
+        var until = Environment.TickCount64 + 1500;
+        while (Environment.TickCount64 < until)
+        {
+            Assert.False(sim.DuDark("pfd"));                                  // the last value holds: no panel goes off (review SIM-3)
+            Thread.Sleep(50);
+        }
     }
 
     [Fact]

@@ -12,7 +12,7 @@ public sealed record FlashPart(uint Offset, string Name, byte[] Data);
 /// copy that updates never overwrite, #83), one set per chip family (v1.x and v3.x, #82). The board's NVS (0x9000) is
 /// not among them, so a DU that is flashed again keeps its serial and label.
 /// </summary>
-public sealed record FlashSet(string Folder, IReadOnlyList<FlashPart> Parts, int FlashSize, FirmwareImage App)
+public sealed record FlashSet(IReadOnlyList<FlashPart> Parts, int FlashSize, FirmwareImage App)
 {
     /// <summary>Reads a folder with a flash_args file as ESP-IDF writes it ("--flash_size 16MB" or "keep" on the first
     /// line, then "0x2000 bootloader/bootloader.bin" ...). Throws <see cref="InvalidDataException"/> with a message for the user.</summary>
@@ -50,8 +50,10 @@ public sealed record FlashSet(string Folder, IReadOnlyList<FlashPart> Parts, int
                 throw new InvalidDataException($"flash_args: '{offsetText}' is no offset");
             }
 
+            // inside the folder, with the separator: "v1-other\x.bin" starts with "v1" too (review CORE-8)
             var file = Path.GetFullPath(Path.Combine(folder, name));
-            if (!file.StartsWith(Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase) || !File.Exists(file))
+            if (!file.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(file))
             {
                 throw new InvalidDataException($"flash_args names {name}, which is not in {folder}");
             }
@@ -86,6 +88,6 @@ public sealed record FlashSet(string Folder, IReadOnlyList<FlashPart> Parts, int
             }
         }
 
-        return new FlashSet(folder, sorted, flashSize, app);
+        return new FlashSet(sorted, flashSize, app);
     }
 }
