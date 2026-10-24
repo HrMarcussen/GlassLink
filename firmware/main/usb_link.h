@@ -19,7 +19,8 @@ bool usb_link_host_present(void);
  * other too quickly for usb_link_connected() to be seen false in between: a new host session (#80). */
 uint32_t usb_link_session(void);
 
-/* Blocking read of up to `len` bytes from the bulk OUT pipe; returns bytes read (0 on timeout). */
+/* Blocking read of up to `len` bytes from the bulk OUT pipe; returns bytes read (0 on timeout, and at once when a new
+ * session started: its bytes are not handed to a read begun in the one before). */
 size_t usb_link_read(uint8_t *buf, size_t len, uint32_t timeout_ms);
 
 /* Write a whole buffer to the bulk IN pipe (blocks until queued). Returns false if not connected. */

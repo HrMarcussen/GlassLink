@@ -17,7 +17,6 @@
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_lt8912b.h"
 #include "esp_ldo_regulator.h"
-#include "hal/mipi_dsi_host_ll.h"
 #include "hal/dma2d_types.h"
 #include "soc/dma2d_struct.h"
 #include "esp_private/dma2d.h"
@@ -32,6 +31,7 @@ static const char *TAG = "display";
 #define I2C_SDA_GPIO    7
 #define I2C_SCL_GPIO    8
 #define I2C_SPEED_HZ    400000
+#define I2C_TIMEOUT_MS  1000    /* per bridge transfer (0 waits for ever): a held bus is an error (headless), not a hang */
 #define DSI_LANES       2
 #define DSI_LDO_CHAN    3       /* MIPI DPHY power: LDO channel 3 at 2.5 V on the P4 */
 #define DSI_LDO_MV      2500
@@ -47,7 +47,6 @@ static const char *TAG = "display";
 
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_io_main, s_io_cec;   /* bridge register pages 0x48 / 0x49, kept for diagnostics */
-static esp_lcd_panel_lt8912b_video_timing_t s_vt;
 static display_info_t s_info;
 static jpeg_decoder_handle_t s_jpeg;
 static uint8_t *s_rgb;              /* decoder output buffer (RGB888, DMA capable) */
@@ -73,7 +72,6 @@ static bool s_surround_dirty;           /* something else was drawn since the la
 #define CACHE_ALIGN CONFIG_CACHE_L2_CACHE_LINE_SIZE
 static char s_overlay1[40], s_overlay2[40];   /* banner stamped on every frame while non-empty (IDENT) */
 static display_banner_fn s_banner_fn;         /* draws the banner in the DU's look (screens.c); the 5x7 text without it */
-static int s_rotation = 0;
 
 static void lt_write(esp_lcd_panel_io_handle_t io, uint8_t reg, uint8_t val);
 static void stamp_overlay(uint8_t *bgr, int w, int h);
@@ -85,7 +83,7 @@ bool display_i2c_probe(uint8_t addr)
     return s_i2c && i2c_master_probe(s_i2c, addr, 50) == ESP_OK;
 }
 
-static esp_err_t make_panel(int mode, int dsivar)
+static esp_err_t make_panel(int mode)
 {
     /* DSI PHY power */
     esp_ldo_channel_handle_t ldo = NULL;
@@ -109,6 +107,7 @@ static esp_err_t make_panel(int mode, int dsivar)
     esp_lcd_panel_io_i2c_config_t c_main = LT8912B_IO_CFG(I2C_SPEED_HZ, LT8912B_IO_I2C_MAIN_ADDRESS);
     esp_lcd_panel_io_i2c_config_t c_cec = LT8912B_IO_CFG(I2C_SPEED_HZ, LT8912B_IO_I2C_CEC_ADDRESS);
     esp_lcd_panel_io_i2c_config_t c_avi = LT8912B_IO_CFG(I2C_SPEED_HZ, LT8912B_IO_I2C_AVI_ADDRESS);
+    c_main.transaction_timeout_ms = c_cec.transaction_timeout_ms = c_avi.transaction_timeout_ms = I2C_TIMEOUT_MS;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(i2c, &c_main, &io_main), TAG, "io main");
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(i2c, &c_cec, &io_cec), TAG, "io cec");
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(i2c, &c_avi, &io_avi), TAG, "io avi");
@@ -164,7 +163,6 @@ static esp_err_t make_panel(int mode, int dsivar)
     case 4: vendor.mipi_config.dpi_config = &dpi_1080; vendor.video_timing = vt_1080; s_info = (display_info_t){1920, 1080, 4}; break;
     default: vendor.mipi_config.dpi_config = &dpi_768; vendor.video_timing = vt_768;  s_info = (display_info_t){768, 768, 0}; break;
     }
-    s_vt = vendor.video_timing;
     esp_lcd_panel_dev_config_t panel_cfg = {
         .bits_per_pixel = 24,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
@@ -173,18 +171,6 @@ static esp_err_t make_panel(int mode, int dsivar)
     };
     esp_lcd_panel_lt8912b_io_t io_all = {.main = io_main, .cec_dsi = io_cec, .avi = io_avi};
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_lt8912b(&io_all, &panel_cfg, &s_panel), TAG, "lt8912b");
-    /* DSI host variants (bench diagnostics). ESP-IDF default: burst mode with sync pulses, EoTp packets on.
-     * The Linux LT8912B driver asks for non-burst (sync events) and no EoTp packets. */
-    if (dsivar >= 1) {
-        mipi_dsi_host_ll_enable_tx_eotp(&MIPI_DSI_HOST, false, false);
-    }
-    if (dsivar == 2) {
-        mipi_dsi_host_ll_dpi_set_video_burst_type(&MIPI_DSI_HOST, MIPI_DSI_LL_VIDEO_NON_BURST_WITH_SYNC_EVENTS);
-    } else if (dsivar == 3) {
-        mipi_dsi_host_ll_dpi_set_video_burst_type(&MIPI_DSI_HOST, MIPI_DSI_LL_VIDEO_NON_BURST_WITH_SYNC_PULSES);
-    }
-    ESP_LOGI(TAG, "DSI variant %d: eotp=%s video=%s", dsivar, dsivar >= 1 ? "off" : "on",
-             dsivar == 2 ? "non-burst/sync-events" : dsivar == 3 ? "non-burst/sync-pulses" : "burst/sync-pulses");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel), TAG, "reset");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel), TAG, "init");
     /* The bridge has no reset line and keeps its registers across our reboots: make sure the internal pattern
@@ -214,58 +200,6 @@ void display_log_bridge_status(void)
     ESP_LOGI(TAG, "LT8912B mipi-in h=%d v=%d (raw %02x%02x %02x%02x) hpd=%d",
              (hh << 8) | hl, (vh << 8) | vl, hh & 0xff, hl & 0xff, vh & 0xff, vl & 0xff,
              s_panel ? esp_lcd_panel_lt8912b_is_ready(s_panel) : -1);
-}
-
-/* Diagnostics: change the DSI receiver's P/N polarity and lane order at run time, then reset the MIPI RX logic
- * (same register sequence the driver uses at init: main 0x3e, cec 0x15, main 0x03/0x05 pulses). */
-void display_diag_set_dsi(bool pn_swap, bool lane_swap)
-{
-    lt_write(s_io_main, 0x3e, pn_swap ? 0xf6 : 0xd6);
-    lt_write(s_io_cec, 0x15, lane_swap ? 0xa8 : 0x00);
-    lt_write(s_io_main, 0x03, 0x7f);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    lt_write(s_io_main, 0x03, 0xff);
-    lt_write(s_io_main, 0x05, 0xfb);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    lt_write(s_io_main, 0x05, 0xff);
-    ESP_LOGI(TAG, "DSI rx: pn_swap=%d lane_swap=%d", pn_swap, lane_swap);
-}
-
-/* Diagnostics: HDMI (infoframes, 0x01) or DVI (plain RGB, 0x00) output mode, register 0xB2 on the main page. */
-void display_diag_set_dvi(bool dvi)
-{
-    lt_write(s_io_main, 0xB2, dvi ? 0x00 : 0x01);
-    ESP_LOGI(TAG, "bridge output mode: %s", dvi ? "DVI" : "HDMI");
-}
-
-/* Diagnostics: switch the bridge to its internal pattern generator at the current HDMI timing. The DSI input is
- * ignored while this is on; a picture on the panel proves HDMI -> scaler -> panel. Mirrors the driver's
- * ENABLE_TEST_PATTERN code. Only a reboot restores normal operation. */
-void display_diag_test_pattern(void)
-{
-    const esp_lcd_panel_lt8912b_video_timing_t *v = &s_vt;
-    lt_write(s_io_cec, 0x72, 0x12);
-    lt_write(s_io_cec, 0x73, (uint8_t)((v->hs + v->hbp) % 256));
-    lt_write(s_io_cec, 0x74, (uint8_t)((v->hs + v->hbp) / 256));
-    lt_write(s_io_cec, 0x75, (uint8_t)((v->vs + v->vbp) % 256));
-    lt_write(s_io_cec, 0x76, (uint8_t)(v->hact % 256));
-    lt_write(s_io_cec, 0x77, (uint8_t)(v->vact % 256));
-    lt_write(s_io_cec, 0x78, (uint8_t)(((v->vact / 256) << 4) + (v->hact / 256)));
-    lt_write(s_io_cec, 0x79, (uint8_t)(v->htotal % 256));
-    lt_write(s_io_cec, 0x7a, (uint8_t)(v->vtotal % 256));
-    lt_write(s_io_cec, 0x7b, (uint8_t)(((v->vtotal / 256) << 4) + (v->htotal / 256)));
-    lt_write(s_io_cec, 0x7c, (uint8_t)(v->hs % 256));
-    lt_write(s_io_cec, 0x7d, (uint8_t)(((v->hs / 256) << 6) + (v->vs % 256)));
-    lt_write(s_io_cec, 0x70, 0x80);
-    lt_write(s_io_cec, 0x71, 0x51);
-    lt_write(s_io_cec, 0x42, 0x12);
-    lt_write(s_io_cec, 0x1e, 0x67);
-    uint32_t dds = (uint32_t)(v->pclk_mhz * 0x16C16);
-    lt_write(s_io_cec, 0x4e, dds & 0xff);
-    lt_write(s_io_cec, 0x4f, (dds >> 8) & 0xff);
-    lt_write(s_io_cec, 0x50, (dds >> 16) & 0xff);
-    lt_write(s_io_cec, 0x51, 0x80);
-    ESP_LOGW(TAG, "bridge internal test pattern enabled (%dx%d, pclk %lu MHz)", v->hact, v->vact, (unsigned long)v->pclk_mhz);
 }
 
 static bool IRAM_ATTR on_draw_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *edata, void *ctx)
@@ -382,12 +316,12 @@ static void dim(uint8_t *buf, size_t buf_size, uint32_t w, uint32_t h)
     }
 }
 
-esp_err_t display_init(int mode, int dsivar)
+esp_err_t display_init(int mode)
 {
     if (!s_draw_done) s_draw_done = xSemaphoreCreateBinary();
     if (!s_draw_lock) s_draw_lock = xSemaphoreCreateMutex();
     if (!s_fb_free) s_fb_free = xSemaphoreCreateBinary();
-    esp_err_t perr = make_panel(mode, dsivar);
+    esp_err_t perr = make_panel(mode);
     if (perr == ESP_OK) {
         esp_lcd_dpi_panel_event_callbacks_t cbs = {.on_color_trans_done = on_draw_done, .on_frame_buf_complete = on_fb_complete};
         perr = esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, NULL);
@@ -479,16 +413,6 @@ void display_stamp_overlay(uint8_t *bgr, int w, int h)
     stamp_overlay(bgr, w, h);
 }
 
-esp_err_t display_show_rgb(const uint8_t *rgb, int w, int h)
-{
-    if (w > s_info.width || h > s_info.height) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    int x = (s_info.width - w) / 2, y = (s_info.height - h) / 2;
-    s_surround_dirty = true;
-    return draw_sync(x, y, w, h, rgb);
-}
-
 void display_set_brightness(int percent)
 {
     if (percent < 0) percent = 0;
@@ -503,8 +427,7 @@ void display_set_brightness(int percent)
 void display_set_rotation(int degrees)
 {
     /* The DPI/LT8912B path has no hardware rotation; rotation would have to be done in software on the
-       decoded picture. Remembered for INFO/STATS, not applied yet (the 1:1 panels are mounted upright). */
-    s_rotation = degrees;
+       decoded picture. Not applied yet (the 1:1 panels are mounted upright): main.c keeps it in NVS, this says so. */
     if (degrees) {
         ESP_LOGW(TAG, "rotation %d requested: not implemented on this display path", degrees);
     }

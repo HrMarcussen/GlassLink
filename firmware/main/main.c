@@ -4,6 +4,8 @@
  * the module decodes it with the hardware JPEG engine, shows it, and sends READY again.
  */
 #include <stdarg.h>
+#include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
@@ -96,21 +98,58 @@ static bool s_app_confirmed;        /* this image has shown it works; until then
  * work, and a DU on a supply of its own (integrated behind the MIP) is otherwise never restarted to roll back. */
 #define UNCONFIRMED_ROLLBACK_US (10LL * 60 * 1000000)
 #define ROLLBACK_MAGIC 0x474c5242u
-static RTC_NOINIT_ATTR uint32_t s_rollback_magic;  /* set before such a rollback: the image before it says so to the host */
 
-/* Crashes in a row (a panic or a watchdog: not a restart the firmware or the bench console asked for, not power), kept
- * across the resets in RTC memory and cleared after a stable minute. A confirmed image that keeps crashing goes back
- * to the factory image, the recovery copy that only a cable install writes (#83). */
+/* Crashes in a row (a panic, a watchdog or a CPU lockup: not a restart the firmware or the bench console asked for, not
+ * power), cleared after a stable minute. A confirmed image that keeps crashing goes back to the factory image, the
+ * recovery copy that only a cable install writes (#83). */
 #define CRASHES_TO_FACTORY 4
-#define CRASH_MAGIC 0x474c4352u
 #define FACTORY_MAGIC 0x474c4641u
-static RTC_NOINIT_ATTR uint32_t s_crash_magic, s_crash_count;
-static RTC_NOINIT_ATTR uint32_t s_factory_magic;    /* set before such a switch: the factory image says so to the host */
 
-/* Consecutive boots that did not get as far as a stable unit; kept across software resets, not across power loss.
- * Three in a row start in the safe 768x768 mode (#21). */
-#define BOOT_MAGIC 0x474c4254u
-static RTC_NOINIT_ATTR uint32_t s_boot_magic, s_boot_count;
+/* What one boot hands to the next, also to the other image after a rollback or a switch to the factory slot: RTC
+ * memory, kept across software resets and crashes, not across power loss. One struct and the only RTC_NOINIT variable,
+ * so it starts that section: separate variables sat wherever the linker put them, at other addresses in another build,
+ * and an image read another one's values as its own (0.10 left a "rolled back" for 0.11 to report). Taken only whole:
+ * another magic, layout or checksum (power-on, an older image, another layout) reads as all zeros. Fields may only be
+ * appended, with RTC_LAYOUT raised. */
+#define RTC_MAGIC 0x474c4b31u
+#define RTC_LAYOUT 1
+typedef struct {
+    uint32_t check;             /* rtc_check(): the CRC of everything after it */
+    uint32_t magic;             /* RTC_MAGIC */
+    uint32_t layout;            /* RTC_LAYOUT */
+    uint32_t boot_count;        /* boots in a row that did not get as far as a stable unit; three start in 768x768 (#21) */
+    uint32_t crash_count;       /* crashes in a row (CRASHES_TO_FACTORY) */
+    uint32_t rollback_magic;    /* ROLLBACK_MAGIC, set before such a rollback: the image before it says so to the host */
+    uint32_t factory_magic;     /* FACTORY_MAGIC, set before such a switch: the factory image says so to the host */
+} rtc_keep_t;
+static RTC_NOINIT_ATTR rtc_keep_t s_rtc;
+static portMUX_TYPE s_rtc_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static uint32_t rtc_check(void)
+{
+    return esp_rom_crc32_le(0, (const uint8_t *)&s_rtc.magic, sizeof(s_rtc) - offsetof(rtc_keep_t, magic));
+}
+
+/* One field and the checksum with it: the protocol and the picture task both write (confirm_app). */
+static void rtc_set(uint32_t *field, uint32_t v)
+{
+    taskENTER_CRITICAL(&s_rtc_mux);
+    *field = v;
+    s_rtc.check = rtc_check();
+    taskEXIT_CRITICAL(&s_rtc_mux);
+}
+
+/* What the boot before left, or zeros. */
+static void rtc_load(void)
+{
+    if (s_rtc.magic != RTC_MAGIC || s_rtc.layout != RTC_LAYOUT || s_rtc.check != rtc_check()
+        || esp_reset_reason() == ESP_RST_POWERON) {     /* RTC memory holds anything after power-on */
+        memset(&s_rtc, 0, sizeof(s_rtc));
+        s_rtc.magic = RTC_MAGIC;
+        s_rtc.layout = RTC_LAYOUT;
+        s_rtc.check = rtc_check();
+    }
+}
 
 /* ---- serial GUID (NVS) --------------------------------------------------------------------- */
 static void load_or_create_serial(void)
@@ -302,26 +341,26 @@ static void send_stats(void)
 static void to_factory_after_crashes(void)
 {
     esp_reset_reason_t why = esp_reset_reason();
-    bool crash = why == ESP_RST_PANIC || why == ESP_RST_TASK_WDT || why == ESP_RST_INT_WDT || why == ESP_RST_WDT;
-    if (s_crash_magic != CRASH_MAGIC || !crash) {
-        s_crash_magic = CRASH_MAGIC;
-        s_crash_count = 0;
+    bool crash = why == ESP_RST_PANIC || why == ESP_RST_TASK_WDT || why == ESP_RST_INT_WDT || why == ESP_RST_WDT
+                 || why == ESP_RST_CPU_LOCKUP;
+    if (!crash) {
+        rtc_set(&s_rtc.crash_count, 0);
+        return;
     }
-    if (!crash) return;
-    s_crash_count++;
+    rtc_set(&s_rtc.crash_count, s_rtc.crash_count + 1);
     const esp_partition_t *running = esp_ota_get_running_partition();
     const esp_partition_t *factory = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
     esp_app_desc_t desc;
-    if (s_crash_count < CRASHES_TO_FACTORY || !running || !factory || running == factory
+    if (s_rtc.crash_count < CRASHES_TO_FACTORY || !running || !factory || running == factory
         || esp_ota_get_partition_description(factory, &desc) != ESP_OK) {
         return;                                /* not yet; already there; or no recovery copy (a table from before #83) */
     }
-    ESP_LOGE(TAG, "%lu crashes in a row: starting the factory image (%s)", (unsigned long)s_crash_count, desc.version);
-    s_crash_count = 0;
-    s_boot_count = 0;
-    s_factory_magic = FACTORY_MAGIC;
+    ESP_LOGE(TAG, "%lu crashes in a row: starting the factory image (%s)", (unsigned long)s_rtc.crash_count, desc.version);
+    rtc_set(&s_rtc.crash_count, 0);
+    rtc_set(&s_rtc.boot_count, 0);
+    rtc_set(&s_rtc.factory_magic, FACTORY_MAGIC);
     if (esp_ota_set_boot_partition(factory) == ESP_OK) esp_restart();
-    s_factory_magic = 0;
+    rtc_set(&s_rtc.factory_magic, 0);
 }
 
 static void send_ready(void)
@@ -342,16 +381,17 @@ static void report_reset_reason(void)
                     : s_reset_reason == ESP_RST_PANIC ? "a crash (the serial console shows where)"
                     : s_reset_reason == ESP_RST_INT_WDT ? "the interrupt watchdog"
                     : s_reset_reason == ESP_RST_WDT ? "a watchdog"
+                    : s_reset_reason == ESP_RST_CPU_LOCKUP ? "a CPU lockup (the serial console shows where)"
                     : s_reset_reason == ESP_RST_BROWNOUT ? "a brownout (the supply voltage dipped)"
                     : NULL;
     if (why) send_log(2, "restarted after %s", why);
-    if (s_factory_magic == FACTORY_MAGIC) {
-        s_factory_magic = 0;
+    if (s_rtc.factory_magic == FACTORY_MAGIC) {
+        rtc_set(&s_rtc.factory_magic, 0);
         send_log(2, "the update kept crashing (%d times in a row): running the factory image; update again from the DMC",
                  CRASHES_TO_FACTORY);
     }
-    if (s_rollback_magic == ROLLBACK_MAGIC) {
-        s_rollback_magic = 0;
+    if (s_rtc.rollback_magic == ROLLBACK_MAGIC) {
+        rtc_set(&s_rtc.rollback_magic, 0);
         send_log(2, "back on this image: the update after it heard from no host for %d minutes and was rolled back",
                  (int)(UNCONFIRMED_ROLLBACK_US / 60000000));
     }
@@ -395,14 +435,25 @@ static void ota_begin(uint32_t size)
 }
 
 /* This image works with the host: cancel the rollback. Called after the first picture shown, at the start of an update,
- * or after a minute up once a host has talked to it. */
+ * or after a minute up once a host has talked to it. Confirmed only once the flash says so: a write that failed is
+ * tried again by a later call, at most every 10 s (every picture calls it). */
 static void confirm_app(const char *why)
 {
-    if (s_app_confirmed) return;
-    s_app_confirmed = true;
-    s_boot_count = 0;
-    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-    ESP_LOGI(TAG, "image confirmed (%s): %s", why, esp_err_to_name(err));
+    static int64_t next_try_us;
+    static atomic_flag busy = ATOMIC_FLAG_INIT;   /* the picture and protocol tasks both call this: one rewrite of otadata at a time */
+    if (s_app_confirmed || esp_timer_get_time() < next_try_us || atomic_flag_test_and_set(&busy)) return;
+    if (!s_app_confirmed) {
+        esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        if (err != ESP_OK) {
+            next_try_us = esp_timer_get_time() + 10000000;
+            ESP_LOGE(TAG, "image not confirmed (%s): %s; trying again", why, esp_err_to_name(err));
+        } else {
+            s_app_confirmed = true;
+            rtc_set(&s_rtc.boot_count, 0);
+            ESP_LOGI(TAG, "image confirmed (%s)", why);
+        }
+    }
+    atomic_flag_clear(&busy);
 }
 
 static void ota_data(const uint8_t *data, uint32_t len, uint32_t offset)
@@ -437,18 +488,22 @@ static void ota_end(uint32_t crc)
         return;
     }
     ESP_LOGI(TAG, "OTA complete (%lu bytes, crc %08lx): rebooting into %s", (unsigned long)s_ota.got, (unsigned long)crc, s_ota.part->label);
-    s_boot_count = 0;                   /* a planned restart, not a crash */
+    rtc_set(&s_rtc.boot_count, 0);      /* a planned restart, not a crash */
     send_msg(XD_T_OTA_RESULT, NULL, 0, 0, 0);
     vTaskDelay(pdMS_TO_TICKS(300));
     esp_restart();
 }
 
 /* ---- protocol loop --------------------------------------------------------------------------- */
+/* The USB session the protocol loop has set up for (#80). A read ends when another one starts: the new host's first
+ * message (its GET_INFO) must not be taken as the rest of one from the host before; the loop starts over instead. */
+static uint32_t s_usb_session;
+
 static size_t read_exact(uint8_t *dst, size_t len, uint32_t timeout_ms)
 {
     size_t got = 0;
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
-    while (got < len) {
+    while (got < len && usb_link_session() == s_usb_session) {
         size_t n = usb_link_read(dst + got, len - got, 50);
         got += n;
         if (!n && esp_timer_get_time() > deadline) break;
@@ -791,7 +846,7 @@ static void handle_message(const xd_header_t *h, const uint8_t *payload)
             nvs_set_int("mode", (int)h->arg);
             send_log(1, "HDMI mode %u stored, restarting", (unsigned)h->arg);
             vTaskDelay(pdMS_TO_TICKS(300));
-            s_boot_count = 0;               /* a planned restart */
+            rtc_set(&s_rtc.boot_count, 0);  /* a planned restart */
             confirm_app("the host asked for a restart");   /* it talks to the host: not a reason to roll back */
             esp_restart();
         }
@@ -800,7 +855,7 @@ static void handle_message(const xd_header_t *h, const uint8_t *payload)
     case XD_T_OTA_BEGIN: ota_begin(h->arg); break;
     case XD_T_OTA_DATA: ota_data(payload, h->length, h->arg); break;
     case XD_T_OTA_END: ota_end(h->arg); break;
-    case XD_T_REBOOT: s_boot_count = 0; confirm_app("the host asked for a restart"); esp_restart(); break;
+    case XD_T_REBOOT: rtc_set(&s_rtc.boot_count, 0); confirm_app("the host asked for a restart"); esp_restart(); break;
     default: send_log(1, "unknown message type 0x%02x", h->type); break;
     }
 }
@@ -847,13 +902,13 @@ static void protocol_task(void *arg)
     s_proto_task = xTaskGetCurrentTaskHandle();
     esp_task_wdt_add(NULL);                 /* every wait on this path is shorter than the watchdog's 30 s (#80) */
     bool was_connected = false;
-    uint32_t last_session = usb_link_session();
+    s_usb_session = usb_link_session();
     for (;;) {
         esp_task_wdt_reset();
         bool connected = usb_link_connected();
         uint32_t session = usb_link_session();
         /* a new session also when the host reset and configured the DU again between two looks (#80) */
-        if (connected && (!was_connected || session != last_session)) {
+        if (connected && (!was_connected || session != s_usb_session)) {
             ESP_LOGI(TAG, "usb configured");
             s_last_stats_us = esp_timer_get_time();
             if (s_ota.active) {
@@ -873,7 +928,7 @@ static void protocol_task(void *arg)
             send_ready();
         }
         was_connected = connected;
-        last_session = session;
+        s_usb_session = session;
         if (s_ota.active && esp_timer_get_time() - s_ota.last_us > 15000000) {
             ota_fail(6);                     /* the host went away mid-update (also unplugged): give the flash slot back */
         }
@@ -885,8 +940,8 @@ static void protocol_task(void *arg)
             if (!s_app_confirmed && s_host_seen) {
                 confirm_app("a minute without a crash, with a host");
             }
-            s_boot_count = 0;
-            s_crash_count = 0;               /* a stable minute: the crashes before it were not in a row */
+            if (s_rtc.boot_count) rtc_set(&s_rtc.boot_count, 0);
+            if (s_rtc.crash_count) rtc_set(&s_rtc.crash_count, 0);   /* a stable minute: the crashes before it were not in a row */
         }
         {
             int64_t now = esp_timer_get_time();
@@ -898,10 +953,10 @@ static void protocol_task(void *arg)
         if (!s_app_confirmed && !s_host_seen && !s_ota.active && !rollback_tried && esp_timer_get_time() > UNCONFIRMED_ROLLBACK_US) {
             rollback_tried = true;
             ESP_LOGW(TAG, "no host for %lld s on an unconfirmed image: rolling back", UNCONFIRMED_ROLLBACK_US / 1000000);
-            s_rollback_magic = ROLLBACK_MAGIC;
-            s_boot_count = 0;               /* a planned restart, not a crash */
+            rtc_set(&s_rtc.rollback_magic, ROLLBACK_MAGIC);
+            rtc_set(&s_rtc.boot_count, 0);  /* a planned restart, not a crash */
             esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();    /* returns only if there is nothing to go back to */
-            s_rollback_magic = 0;
+            rtc_set(&s_rtc.rollback_magic, 0);
             ESP_LOGE(TAG, "no image to roll back to (%s): staying on this one", esp_err_to_name(err));
         }
         if (!connected) {
@@ -925,7 +980,7 @@ static void protocol_task(void *arg)
             size_t skipped = 0;
             int64_t deadline = esp_timer_get_time() + 3000000;
             bool ok = false;
-            while (esp_timer_get_time() < deadline) {
+            while (esp_timer_get_time() < deadline && usb_link_session() == s_usb_session) {   /* a new host: start over */
                 memmove(w, w + 1, sizeof(h) - 1);
                 if (read_exact(w + sizeof(h) - 1, 1, 250) != 1) {
                     continue;
@@ -960,10 +1015,13 @@ static void protocol_task(void *arg)
         size_t got = 0;
         if (h.length && (got = read_exact(s_rx, h.length, 3000)) != h.length) {
             ESP_LOGW(TAG, "short payload for type 0x%02x: %u of %lu bytes", h.type, (unsigned)got, (unsigned long)h.length);
-            send_ready();
+            if (usb_link_session() == s_usb_session) send_ready();   /* a new host gets its READY at the top */
             continue;
         }
-        bool heartbeat = h.type == XD_T_SET_ASSIGNED && (int)h.arg == s_assign;   /* every 2 s: no wait while streaming */
+        /* every 2 s, also while streaming: not held up behind the pictures. SET_PANEL_POWER comes with each SET_ASSIGNED;
+           neither it nor SET_DIMMING touches a picture */
+        bool heartbeat = (h.type == XD_T_SET_ASSIGNED && (int)h.arg == s_assign)
+                         || h.type == XD_T_SET_PANEL_POWER || h.type == XD_T_SET_DIMMING;
         if (h.type != XD_T_FRAME && h.type != XD_T_TILE && h.type != XD_T_PING && h.type != XD_T_SET_BRIGHTNESS && !heartbeat) {
             wait_pictures();                    /* layout, ident, mode, OTA ...: after the pictures sent before them */
         }
@@ -1090,93 +1148,49 @@ static void screen_task(void *arg)
     }
 }
 
-#define DIAG_MODES 4      /* HDMI modes 0..3, see display.h */
-#define DIAG_STAGE_S 20
-
-/* Big stage number, the resolution as text, a white frame and corner blocks so cropping / stretching is visible. */
-static void show_diag_screen(int mode, char sub)
-{
-    display_info_t di = display_get_info();
-    int w = di.width, h = di.height;
-    size_t n = (size_t)w * h * 3;
-    uint8_t *buf = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM);
-    if (!buf) return;
-    /* frame: 8 px white border, 40 px corner blocks */
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            bool border = x < 8 || y < 8 || x >= w - 8 || y >= h - 8;
-            bool corner = (x < 40 || x >= w - 40) && (y < 40 || y >= h - 40);
-            if (border || corner) {
-                uint8_t *p = buf + ((size_t)y * w + x) * 3;
-                p[0] = p[1] = p[2] = 0xFF;
-            }
-        }
-    }
-    char num[16], res[32];
-    snprintf(num, sizeof(num), "%d%c", mode + 1, sub);
-    snprintf(res, sizeof(res), "%dX%d", w, h);
-    int big = h / 3 / 7;                              /* glyph height = a third of the picture */
-    ident_draw_text(buf, w, h, (w - 11 * big) / 2, h / 2 - 7 * big / 2 - big, big, 0xFFFFFF, num);
-    int small = w / 100;
-    int tw = (int)strlen(res) * 6 * small;
-    ident_draw_text(buf, w, h, (w - tw) / 2, h / 2 + 7 * big / 2, small, 0x00C0FF, res);
-    esp_err_t err = display_show_rgb(buf, w, h);
-    ESP_LOGI(TAG, "diag screen %dx%d drawn: %s", w, h, esp_err_to_name(err));
-    free(buf);
-}
-
-/* Bench diagnostics (NVS "diag" != 0): show the stage screen for this boot's HDMI mode, then reboot into the next
- * mode. The panel then shows 1 (768x768), 2 (1024x768), 3 (800x600), 4 (1280x720) in turn, 20 s each. */
-static void diag_task(void *arg)
-{
-    display_info_t di = display_get_info();
-    int var = nvs_get_int("dsivar", 0);
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    show_diag_screen(di.mode, 'A' + var);
-    ESP_LOGW(TAG, "DIAG stage %d%c: HDMI %dx%d, DSI variant %d, 20 s", di.mode + 1, 'A' + var, di.width, di.height, var);
-    for (int t = 0; t < 4; t++) { vTaskDelay(pdMS_TO_TICKS(5000)); display_log_bridge_status(); }
-    nvs_set_int("dsivar", (var + 1) % 4);
-    nvs_set_int("mode", 0);            /* stay on the 768x768 target mode while testing DSI variants */
-    esp_restart();
-}
-
 void app_main(void)
 {
+    /* Boots that crash before the unit is stable are counted; three in a row fall back to the safe mode (#21). First of
+     * all, without NVS: a crash in what follows (NVS included) counts too. */
+    s_reset_reason = esp_reset_reason();
+    rtc_load();
+    to_factory_after_crashes();
+    rtc_set(&s_rtc.boot_count, s_rtc.boot_count + 1);
+
+    /* Erased only when full. Not on NEW_VERSION_FOUND: that is a newer image's NVS seen by an older one (the factory
+     * image, a rollback, #83), and the newer one wants its settings back. On that and every other failure the DU runs
+     * on its defaults (F14), and units from before #24 keep the serial stored there. */
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES) {
         err = nvs_flash_erase();
         if (err == ESP_OK) err = nvs_flash_init();
     }
     if (err != ESP_OK) {
-        /* not erased: units from before #24 keep a stored serial there. The DU runs on its defaults instead (F14). */
         ESP_LOGE(TAG, "NVS not available (%s): settings are not kept", esp_err_to_name(err));
     }
     load_or_create_serial();
     nvs_load_label();
-    s_reset_reason = esp_reset_reason();
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "GlassLink DU fw %s (%s, app %s) serial %s", FW_VERSION, FW_BUILD, app->version, s_serial);
 
-    /* Boots that crash before the unit is stable are counted; three in a row fall back to the safe mode (#21). */
-    if (s_boot_magic != BOOT_MAGIC || esp_reset_reason() == ESP_RST_POWERON) {
-        s_boot_magic = BOOT_MAGIC;
-        s_boot_count = 0;
-        s_rollback_magic = 0;               /* RTC memory holds anything after power-on */
-        s_factory_magic = 0;
-    }
-    to_factory_after_crashes();
-    s_boot_count++;
     int mode = nvs_get_int("mode", 0);
-    if (s_boot_count >= 3 && mode != 0) {
-        ESP_LOGW(TAG, "%lu unstable boots in a row: starting in the 768x768 mode", (unsigned long)s_boot_count);
+    if (s_rtc.boot_count >= 3 && mode != 0) {
+        ESP_LOGW(TAG, "%lu unstable boots in a row: starting in the 768x768 mode", (unsigned long)s_rtc.boot_count);
         mode = 0;
         nvs_set_int("mode", 0);
     }
 
     s_frame_mutex = xSemaphoreCreateMutex();
-    if (!nvs_get_int("diag", 0)) {
-        nvs_set_int("dsivar", 0);      /* a diagnostics run leaves this behind; "mode" is the user's HDMI mode (SET_MODE) and stays */
-    }
+    /* The task watchdog restarts a DU whose protocol or picture task hangs, instead of leaving it deaf until someone
+     * power-cycles it; the panic output on the serial console shows where it hung (#80). 30 s is longer than any wait
+     * on those paths (the flash erase at the start of an update included). Set up before the display starts: that can
+     * hang too (the DSI PLL is waited for without a timeout), and a hang is then a crash that is counted. */
+    esp_task_wdt_config_t wdt = {
+        .timeout_ms = 30000,
+        .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,
+        .trigger_panic = true,
+    };
+    ESP_ERROR_CHECK(esp_task_wdt_reconfigure(&wdt));
     /* USB first: whatever happens to the display, the host can still reach the unit (LOG, SET_MODE, OTA) (#21). */
     if (mode == 4) s_rx_size = 1024 * 1024;
     s_rx = heap_caps_malloc(RX_BUF_SIZE, MALLOC_CAP_SPIRAM);
@@ -1189,7 +1203,9 @@ void app_main(void)
     xQueueSend(s_free, &third, 0);
     ESP_ERROR_CHECK(usb_link_start(s_serial));
 
-    esp_err_t derr = display_init(mode, nvs_get_int("dsivar", 0));
+    esp_task_wdt_add(NULL);                 /* this task while the display starts: a hang there is a counted crash */
+    esp_err_t derr = display_init(mode);
+    esp_task_wdt_delete(NULL);
     if (derr != ESP_OK) {
         snprintf(s_display_error, sizeof(s_display_error), "display: %s", esp_err_to_name(derr));
         ESP_LOGE(TAG, "%s: running without a display (USB, LOG and firmware updates still work)", s_display_error);
@@ -1212,21 +1228,8 @@ void app_main(void)
         s_app_confirmed = true;
     }
 
-    /* The task watchdog restarts a DU whose protocol or picture task hangs, instead of leaving it deaf until someone
-     * power-cycles it; the panic output on the serial console shows where it hung (#80). 30 s is longer than any wait
-     * on those paths (the flash erase at the start of an update included). */
-    esp_task_wdt_config_t wdt = {
-        .timeout_ms = 30000,
-        .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,
-        .trigger_panic = true,
-    };
-    ESP_ERROR_CHECK(esp_task_wdt_reconfigure(&wdt));
     xTaskCreatePinnedToCore(picture_task, "picture", 8192, NULL, 5, NULL, 0);
     xTaskCreatePinnedToCore(protocol_task, "proto", 8192, NULL, 5, NULL, 0);   /* core 0: TinyUSB owns core 1 */
     if (!display_ready()) return;           /* headless: no screen task */
-    if (nvs_get_int("diag", 0)) {
-        xTaskCreatePinnedToCore(diag_task, "diag", 8192, NULL, 3, NULL, 0);
-    } else {
-        xTaskCreatePinnedToCore(screen_task, "screen", 8192, NULL, 3, NULL, 0);
-    }
+    xTaskCreatePinnedToCore(screen_task, "screen", 8192, NULL, 3, NULL, 0);
 }

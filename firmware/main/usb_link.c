@@ -141,18 +141,21 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
 #define RX_STREAM_SIZE (3 * RX_XFER)
 static StreamBufferHandle_t s_rx_stream;
 static portMUX_TYPE s_rx_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t s_rx_lock;                /* a finished transfer going into the stream buffer, or its reset */
 static volatile bool s_rx_armed;                   /* a transfer is started and not yet in the stream buffer */
 static bool s_was_mounted;
 static volatile uint32_t s_session;                /* counts (re)configurations and unmounts, see usb_event */
-static uint32_t s_seen_session;                    /* the session the reader last set up */
+static volatile uint32_t s_seen_session;           /* the session the reader last set up */
 static SemaphoreHandle_t s_tx_done;                /* given when an IN transfer has gone out */
 
-/* Starts the next OUT transfer if none is running and a whole one fits; from any task. */
+/* Starts the next OUT transfer if none is running and a whole one fits; from any task. Only in the session the reader
+ * has set up: a transfer of a new session started before the reader reset the stream buffer would put the new host's
+ * first message there for the reset to throw away. */
 static void rx_arm_if_room(void)
 {
     bool arm = false;
     taskENTER_CRITICAL(&s_rx_mux);
-    if (!s_rx_armed && xStreamBufferSpacesAvailable(s_rx_stream) >= RX_XFER) {
+    if (!s_rx_armed && s_seen_session == usb_link_session() && xStreamBufferSpacesAvailable(s_rx_stream) >= RX_XFER) {
         s_rx_armed = arm = true;
     }
     taskEXIT_CRITICAL(&s_rx_mux);
@@ -165,10 +168,12 @@ static void rx_arm_if_room(void)
 void tud_vendor_rx_cb(uint8_t idx, const uint8_t *buffer, uint16_t bufsize)
 {
     (void)idx;
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);     /* the reader may be resetting the stream buffer on the other core */
     if (bufsize) {
         xStreamBufferSend(s_rx_stream, buffer, bufsize, 0);    /* fits: started only with room for a whole one */
     }
     s_rx_armed = false;                            /* only now: the data is where the reader looks */
+    xSemaphoreGive(s_rx_lock);
     rx_arm_if_room();
 }
 
@@ -205,8 +210,9 @@ esp_err_t usb_link_start(const char *serial)
 {
     strlcpy(s_serial, serial, sizeof(s_serial));
     if (!s_rx_stream) s_rx_stream = xStreamBufferCreate(RX_STREAM_SIZE, 1);
+    if (!s_rx_lock) s_rx_lock = xSemaphoreCreateMutex();
     if (!s_tx_done) s_tx_done = xSemaphoreCreateBinary();
-    if (!s_rx_stream || !s_tx_done) return ESP_ERR_NO_MEM;
+    if (!s_rx_stream || !s_rx_lock || !s_tx_done) return ESP_ERR_NO_MEM;
     /* High-speed port 0 of the ESP32-P4 (the Type-A socket on the NANO), default PHY and task settings. */
     tinyusb_config_t cfg = TINYUSB_CONFIG_HIGH_SPEED(usb_event, NULL);
     /* The USB task must outrank the protocol task and run on its own core, otherwise the two time-slice at the
@@ -232,7 +238,8 @@ bool usb_link_connected(void)
     return tud_mounted() && tud_vendor_mounted();
 }
 
-/* One reader (the protocol task). Returns what is there (at least one byte) or 0 after the timeout. */
+/* One reader (the protocol task). Returns what is there (at least one byte) or 0 after the timeout, or at once when a
+ * new session started. */
 size_t usb_link_read(uint8_t *buf, size_t len, uint32_t timeout_ms)
 {
     /* time since the start, not a deadline: the tick count wraps after 49.7 days, and a deadline past the wrap could
@@ -242,13 +249,18 @@ size_t usb_link_read(uint8_t *buf, size_t len, uint32_t timeout_ms)
         bool mounted = usb_link_connected();
         uint32_t session = usb_link_session();
         if (mounted != s_was_mounted || session != s_seen_session) {
-            /* a new session (or none): the old one's bytes and its transfer are gone with the bus reset */
-            s_was_mounted = mounted;
-            s_seen_session = session;
+            /* a new session (or none): the old one's bytes and its transfer are gone with the bus reset. Not under a
+             * transfer's data on its way in (s_rx_lock), and the new session's first transfer starts only after this
+             * (s_seen_session). This read ends empty: the new host's first message is not the rest of an old one. */
+            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             taskENTER_CRITICAL(&s_rx_mux);
             s_rx_armed = false;
             taskEXIT_CRITICAL(&s_rx_mux);
             xStreamBufferReset(s_rx_stream);
+            xSemaphoreGive(s_rx_lock);
+            s_was_mounted = mounted;
+            s_seen_session = session;
+            return 0;
         }
         if (mounted) {
             rx_arm_if_room();                      /* the first transfer of a session, or one we could not start */

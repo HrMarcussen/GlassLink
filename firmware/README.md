@@ -86,8 +86,9 @@ from `factory`; updates over USB go to the update slots and never touch it, so i
 
 - A new update that has not confirmed itself (a picture shown, or a minute with a DMC) is rolled back by the
   bootloader when it restarts, and rolls itself back after 10 minutes without a DMC.
-- A confirmed update that crashes 4 times in a row (panic or watchdog; no restart the firmware asked for, no power
-  loss) starts the factory image; it tells the DMC so ("the update kept crashing"), and the DMC can update it again.
+- A confirmed update that crashes 4 times in a row (panic, watchdog or CPU lockup; no restart the firmware asked for,
+  no power loss) starts the factory image; it tells the DMC so ("the update kept crashing"), and the DMC can update it
+  again.
 - A DU from before the factory slot (an older partition table) gets it with one cable install; updates over USB keep
   the table it has.
 
@@ -95,6 +96,5 @@ from `factory`; updates over USB go to the update slots and never touch it, so i
 
 - Serial console without resetting the DU: `firmware/seriallog.py COMx <seconds> <file>` with the IDF Python.
 - A panic address: `riscv32-esp-elf-addr2line -e firmware/build/glasslink_du.elf <address>`.
-- NVS keys for bench work: `diag` (cycle DSI variants per boot), `dsivar` (0..3), `mode` (0..4), `carrier` (1: an
-  integrated DU's carrier board is there, 0: it is not; without the key GPIO23 low says so; `panel_power.c`);
-  `display_diag_test_pattern()` shows the bridge's own test pattern.
+- NVS keys for bench work: `mode` (0..4), `carrier` (1: an integrated DU's carrier board is there, 0: it is not;
+  without the key GPIO23 low says so; `panel_power.c`).
