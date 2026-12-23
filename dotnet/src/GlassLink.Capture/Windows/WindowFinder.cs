@@ -14,10 +14,10 @@ public readonly record struct Rect(int Left, int Top, int Right, int Bottom)
     public int Height => Bottom - Top;
 }
 
-/// <summary>A top-level window as the DMC sees it. All rectangles are in physical pixels.</summary>
 /// <summary>Window rectangle, client area and DWM frame, in screen pixels.</summary>
 public readonly record struct WindowGeometry(Rect Window, Rect Client, Rect Frame);
 
+/// <summary>A top-level window as the DMC sees it. All rectangles are in physical pixels.</summary>
 public sealed record WindowInfo(nint Handle, string Title, string ClassName, string Process, bool Minimized, Rect Window, Rect Client, Rect Frame);
 
 /// <summary>Which window a display is: the "match" rule of a display in config.json. Every key that is given must hold.</summary>
@@ -62,12 +62,15 @@ public static class WindowFinder
     /// <summary>Physical pixels everywhere: call once at start, before any window function.</summary>
     public static void SetDpiAware() => Native.SetProcessDpiAwarenessContext(-4);      // per monitor v2
 
-    public static List<WindowInfo> Enumerate()
+    /// <summary>The windows that show something; with <paramref name="minimized"/> also those that are minimised (they have
+    /// no client area).</summary>
+    public static List<WindowInfo> Enumerate(bool minimized = false)
     {
         var found = new List<WindowInfo>();
         Native.EnumWindows((hwnd, _) =>
         {
-            if (Native.IsWindowVisible(hwnd) && !IsCloaked(hwnd) && Describe(hwnd) is { } info && info.Client.Width > 0 && info.Client.Height > 0)
+            if (Native.IsWindowVisible(hwnd) && !IsCloaked(hwnd) && Describe(hwnd) is { } info
+                && (info.Client.Width > 0 && info.Client.Height > 0 || minimized && info.Minimized))
             {
                 found.Add(info);
             }
@@ -77,10 +80,17 @@ public static class WindowFinder
         return found;
     }
 
-    /// <summary>The window for a rule; with several hits the one that is not minimised and smallest (a pop-out is
-    /// smaller than the sim's main window).</summary>
-    public static WindowInfo? Find(WindowMatch match) =>
-        Enumerate().Where(match.Matches).OrderBy(w => w.Minimized).ThenBy(w => (long)w.Client.Width * w.Client.Height).FirstOrDefault();
+    /// <summary>The window for a rule (see <see cref="Best"/>).</summary>
+    public static WindowInfo? Find(WindowMatch match) => Best(Enumerate(), match);
+
+    /// <summary>Of several hits the smallest one: a pop-out is smaller than the sim's main window.</summary>
+    public static WindowInfo? Best(IEnumerable<WindowInfo> windows, WindowMatch match) =>
+        windows.Where(match.Matches).MinBy(w => (long)w.Client.Width * w.Client.Height);
+
+    public static bool IsMinimized(nint hwnd) => Native.IsIconic(hwnd);
+
+    /// <summary>A minimised window back to its size and place, without activating it (posted, not waited for).</summary>
+    public static void ShowAgain(nint hwnd) => Native.ShowWindowAsync(hwnd, 4);      // SW_SHOWNOACTIVATE
 
     public static WindowInfo? Describe(nint hwnd)
     {
@@ -387,6 +397,7 @@ public static class WindowFinder
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(nint hwnd);
         [DllImport("user32.dll")] public static extern bool IsWindow(nint hwnd);
         [DllImport("user32.dll")] public static extern bool IsIconic(nint hwnd);
+        [DllImport("user32.dll")] public static extern bool ShowWindowAsync(nint hwnd, int command);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(nint hwnd, out Rect rect);
         [DllImport("user32.dll")] public static extern bool GetClientRect(nint hwnd, out Rect rect);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(nint hwnd, ref Point point);

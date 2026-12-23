@@ -31,7 +31,7 @@ public sealed record Summary(Health Level, string Sim, string Displays, string D
             "running" => " · popping out", "starting" => " · popping out in a moment", "gave_up" => " · gave up", "off" => " · automatic pop-out off", _ => "",
         });
 
-        var dus = dmc.Dus.Status().Where(d => d.Alive || d.Display.Length > 0).ToList();
+        var dus = dmc.Dus.Status().Where(d => d.Alive || d.HasScreen).ToList();
         var gone = dus.Where(d => !d.Alive).Select(d => d.Label.Length > 0 ? d.Label : d.Serial[..Math.Min(8, d.Serial.Length)]).ToList();
         var outdated = dus.Count(d => d.Alive && Firmware.IsOutdated(d.Info?.Firmware, dmc.FirmwareVersion));
         var duLevel = dus.Count == 0 || gone.Count > 0 ? Health.Attention : outdated > 0 ? Health.Attention : Health.Good;
@@ -76,9 +76,9 @@ public sealed class Tray : IDisposable
         _sim = new ToolStripMenuItem { Enabled = false };
         _displays = new ToolStripMenuItem { Enabled = false };
         _dus = new ToolStripMenuItem { Enabled = false };
-        _autostart = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart()) { Checked = AutostartEnabled };
-        _withSim = new ToolStripMenuItem("Start and stop with the simulator", null, (_, _) => ToggleWithSim()) { Checked = SimLaunch.Enabled, Enabled = SimLaunch.File_ is not null,
-            ToolTipText = SimLaunch.File_ is null ? "The simulator's exe.xml was not found" : "An entry in the simulator's exe.xml; the DMC quits when the simulator does" };
+        _autostart = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart());
+        _withSim = new ToolStripMenuItem("Start and stop with the simulator", null, (_, _) => ToggleWithSim());
+        RefreshStarts();
         _update = new ToolStripMenuItem("", null, (_, _) => OpenStatusPage()) { Visible = false,
             ToolTipText = "Opens the status page; the System tab installs the update" };
         _autoPopout = new ToolStripMenuItem("Automatic pop-out", null, (_, _) => dmc.SetAutoPopout(!dmc.AutoPopoutOn)) { Checked = dmc.AutoPopoutOn,
@@ -103,7 +103,7 @@ public sealed class Tray : IDisposable
             new ToolStripSeparator(),
             new ToolStripMenuItem("Quit", null, (_, _) => quit()),
         ]);
-        menu.Opening += (_, _) => { TrayMenuStyle.Apply(menu, Palette.Current); Refresh(); };      // follows the system theme, live
+        menu.Opening += (_, _) => { TrayMenuStyle.Apply(menu, Palette.Current); Refresh(); RefreshStarts(); };      // follows the system theme, live
         TrayMenuStyle.Apply(menu, Palette.Current);
         _icon = new NotifyIcon { Icon = _icons[Health.Attention], Text = "GlassLink DMC", ContextMenuStrip = menu, Visible = true };
         _icon.DoubleClick += (_, _) => OpenStatusPage();
@@ -128,6 +128,16 @@ public sealed class Tray : IDisposable
         {
             icon.Dispose();
         }
+    }
+
+    /// <summary>How GlassLink is started, as it is now: the sim writes its exe.xml on its first start, and the setup program or
+    /// another tool may have changed either entry since the DMC started.</summary>
+    private void RefreshStarts()
+    {
+        _autostart.Checked = AutostartEnabled;
+        _withSim.Checked = SimLaunch.Enabled;
+        _withSim.Enabled = SimLaunch.File_ is not null;
+        _withSim.ToolTipText = _withSim.Enabled ? "An entry in the simulator's exe.xml; the DMC quits when the simulator does" : "The simulator's exe.xml was not found";
     }
 
     private void Refresh()
@@ -273,7 +283,7 @@ public sealed class Tray : IDisposable
             _withSim.Checked = SimLaunch.Enabled;
             _dmc.Log($"start and stop with the simulator: {(_withSim.Checked ? "on" : "off")} ({SimLaunch.File_})");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.Xml.XmlException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.Xml.XmlException or UnauthorizedAccessException or ArgumentException)
         {
             _dmc.Log($"start with the simulator: {ex.Message}");
             MessageBox.Show(ex.Message, "GlassLink DMC", MessageBoxButtons.OK, MessageBoxIcon.Warning);

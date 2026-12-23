@@ -88,6 +88,14 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
 
     public JsonObject Add(string? rawName, JsonObject? fields)
     {
+        lock (_edit)
+        {
+            return AddLocked(rawName, fields);
+        }
+    }
+
+    private JsonObject AddLocked(string? rawName, JsonObject? fields)
+    {
         var name = (rawName ?? "").Trim().ToLowerInvariant();
         if (!NameRule().IsMatch(name))
         {
@@ -335,7 +343,7 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
         return result;
     }
 
-    private static double Number(JsonNode value) => value.GetValueKind() switch
+    private static double Number(JsonNode? value) => value?.GetValueKind() switch
     {
         JsonValueKind.Number => value.AsDouble(),
         JsonValueKind.String when double.TryParse(value.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture, out var d) => d,
@@ -344,12 +352,12 @@ public sealed partial class DisplayRegistry(ConfigFile config, Func<string, bool
 
     private static JsonArray PairOf(JsonNode value, string what, int low, int high)
     {
-        if (value is not JsonArray { Count: 2 } a || double.IsNaN(Number(a[0]!)) || double.IsNaN(Number(a[1]!)))
+        if (value is not JsonArray { Count: 2 } a || double.IsNaN(Number(a[0])) || double.IsNaN(Number(a[1])))
         {
             throw new DisplayException($"{what} must be two whole numbers");
         }
 
-        var (x, y) = ((int)Number(a[0]!), (int)Number(a[1]!));
+        var (x, y) = ((int)Number(a[0]), (int)Number(a[1]));
         return x < low || x > high || y < low || y > high ? throw new DisplayException($"{what} {x},{y} is outside {low}..{high}") : new JsonArray(x, y);
     }
 }

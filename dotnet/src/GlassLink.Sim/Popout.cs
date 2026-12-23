@@ -91,11 +91,10 @@ public sealed class PopoutProcedure(ConfigFile config, SimCamera camera, Action<
     public static List<WindowInfo> StrayPopouts()
     {
         var main = SimMainWindow();
-        return WindowFinder.Enumerate().Where(w => w.ClassName == SimClass && string.Equals(w.Process, SimProcess, StringComparison.OrdinalIgnoreCase)
+        return WindowFinder.Enumerate(minimized: true).Where(w => w.ClassName == SimClass && string.Equals(w.Process, SimProcess, StringComparison.OrdinalIgnoreCase)
             && w.Handle != main?.Handle && !w.Title.StartsWith(TitlePrefix, StringComparison.Ordinal) && !w.Title.StartsWith(SimTitle, StringComparison.Ordinal)).ToList();
     }
 
-    /// <summary>Pops out the named displays. Returns the ones that got a window.</summary>
     /// <summary>Asked before every camera move and click: true = stop, restore the camera, return (the DMC is quitting,
     /// or the user left the cockpit or opened the sim's menu: review C3b).</summary>
     public Func<bool> Stop { get; init; } = () => false;
@@ -103,6 +102,7 @@ public sealed class PopoutProcedure(ConfigFile config, SimCamera camera, Action<
     /// <summary>The DMC is quitting: no waiting for the sim's menu to close before the camera is put back.</summary>
     public Func<bool> Quitting { get; init; } = () => false;
 
+    /// <summary>Pops out the named displays. Returns the ones that got a window.</summary>
     public IReadOnlyList<string> Run(IReadOnlyList<string> names, AircraftProfile profile)
     {
         var done = new List<string>();

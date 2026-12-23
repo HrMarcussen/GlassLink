@@ -37,6 +37,8 @@ public sealed class BoardSetup(DmcRuntime dmc)
     /// <summary>What a job does (port, install); the flasher unless a test says otherwise.</summary>
     public Action<string, bool>? Work { get; init; }
 
+    public Action<string> Log { get; init; } = m => dmc.Log(m);
+
     public JsonObject ToJson() => new()
     {
         ["ports"] = new JsonArray([.. BoardPorts.Find().Select(p => (JsonNode)new JsonObject { ["port"] = p.Port, ["bridge"] = p.BridgeSerial })]),
@@ -55,11 +57,26 @@ public sealed class BoardSetup(DmcRuntime dmc)
             }
 
             Job = new BoardJob(port, install ? "install" : "identify", true, false, 0, "connecting to the board's bootloader", null, null);
-            _thread = new Thread(() => (Work ?? Run)(port, install)) { IsBackground = true, Name = "board-setup" };
+            _thread = new Thread(() => Try(port, install)) { IsBackground = true, Name = "board-setup" };
         }
 
         _thread.Start();
         return true;
+    }
+
+    /// <summary>Whatever goes wrong ends as a failed job: an exception that left this thread would end the DMC with its
+    /// captures open.</summary>
+    private void Try(string port, bool install)
+    {
+        try
+        {
+            (Work ?? Run)(port, install);
+        }
+        catch (Exception ex)
+        {
+            Log($"board {port}: {ex.GetType().Name}: {ex.Message}");
+            Job = new BoardJob(port, install ? "install" : "identify", false, false, Job?.Progress ?? 0, ex.Message, Job?.Chip, Job?.Board);
+        }
     }
 
     private void Run(string port, bool install)
@@ -104,7 +121,7 @@ public sealed class BoardSetup(DmcRuntime dmc)
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or TimeoutException or UnauthorizedAccessException)
         {
-            dmc.Log($"board {port}: {ex.Message}");
+            Log($"board {port}: {ex.Message}");
             Job = new BoardJob(port, kind, false, false, Job?.Progress ?? 0, ex is UnauthorizedAccessException ? $"{port} is in use by another program (a serial monitor?)" : ex.Message, chip, board);
         }
     }

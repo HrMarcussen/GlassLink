@@ -126,7 +126,7 @@ public static partial class Api
         }));
         app.MapDelete("/modules/{serial}", (string serial) =>
             !SerialPattern().IsMatch(serial.ToLowerInvariant()) ? Plain(400, "a DU serial is 8 to 64 hexadecimal characters")
-            : dmc.Dus.Forget(serial) ? Json(new JsonObject { ["forgotten"] = true }) : Plain(409, "module is connected; unplug it first"));
+            : dmc.Dus.Forget(serial.ToLowerInvariant()) ? Json(new JsonObject { ["forgotten"] = true }) : Plain(409, "module is connected; unplug it first"));
 
         // -- displays (editor), pop-outs, learning ------------------------------------------------------------
         app.MapGet("/displays", () =>
@@ -257,7 +257,7 @@ public static partial class Api
         // -- stopping: only from this PC ------------------------------------------------------------------------
         app.MapPost("/shutdown", (HttpContext http) =>
         {
-            if (http.Connection.RemoteIpAddress is not { } ip || !IPAddress.IsLoopback(ip))
+            if (!RequestGuard.FromThisPc(http.Connection.RemoteIpAddress))      // also by its own address, if "server.host" names one
             {
                 return Results.StatusCode(403);
             }
@@ -367,7 +367,7 @@ public static partial class Api
 
     /// <summary>Whether the page lists a DU: connected, or set up (a display, tiles or a label), so a missing one shows
     /// as missing and can be forgotten. A DU with only tiles was left out (review T3).</summary>
-    public static bool Listed(DuStatus d) => d.Alive || d.Display.Length > 0 || d.Label.Length > 0 || d.Tiles.Count > 0;
+    public static bool Listed(DuStatus d) => d.Alive || d.HasScreen || d.Label.Length > 0;
 
     private static JsonObject Modules(DmcRuntime dmc)
     {
@@ -481,6 +481,8 @@ public static partial class Api
         using var lighter = Transcoder.Wanted(max, quality) ? new Transcoder(max, quality) : null;
         using var socket = await http.WebSockets.AcceptWebSocketAsync();
         using var ends = Ends(http);
+        // a display that is removed (and perhaps added again) has another slot: this one never gets a picture any more
+        bool StillThere() => ReferenceEquals(dmc.Displays.Slot(name), slot);
         var viewer = slot.AddViewer(ViewerOf(http));
         try
         {
@@ -502,14 +504,18 @@ public static partial class Api
                 }
 
                 Frame? frame = null;
-                while (frame is null && socket.State == WebSocketState.Open)
+                while (frame is null && socket.State == WebSocketState.Open && StillThere())
                 {
                     frame = await slot.WaitNewerAsync(last, 1000, ends.Token);
+                    if (frame is { Jpeg.IsEmpty: true })
+                    {
+                        (last, frame) = (frame.Seq, null);   // its JPEG could not be made: the next one
+                    }
                 }
 
                 if (frame is null)
                 {
-                    break;
+                    break;                                   // closed, or the display was removed: the page asks again and is told
                 }
 
                 var jpeg = lighter is null ? frame.Jpeg : await Task.Run(() => lighter.Convert(frame.Jpeg, frame.Seq, slot.Width, slot.Height));
@@ -519,6 +525,11 @@ public static partial class Api
                 jpeg.CopyTo(message.AsMemory(8));
                 await socket.SendAsync(message, WebSocketMessageType.Binary, true, ends.Token);
                 last = frame.Seq;
+            }
+
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, ends.Token);     // said goodbye, not cut off
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException)
@@ -553,10 +564,16 @@ public static partial class Api
         try
         {
             uint last = 0;
-            while (!ends.IsCancellationRequested)
+            while (!ends.IsCancellationRequested && ReferenceEquals(dmc.Displays.Slot(name), slot))      // until the display is removed
             {
                 if (await slot.WaitNewerAsync(last, 1000, ends.Token) is not { } frame)
                 {
+                    continue;
+                }
+
+                if (frame.Jpeg.IsEmpty)
+                {
+                    last = frame.Seq;                        // its JPEG could not be made: the next one
                     continue;
                 }
 
@@ -597,7 +614,7 @@ public static partial class Api
 
         try
         {
-            return await JsonNode.ParseAsync(request.Body) as JsonObject ?? [];
+            return await JsonNode.ParseAsync(request.Body, documentOptions: ConfigFile.ReadOptions) as JsonObject ?? [];
         }
         catch (JsonException)
         {

@@ -41,6 +41,7 @@ public sealed class DisplayCapture : IDisposable
     private readonly Action<string>? _log;
     private readonly Func<WindowRule?> _alternative;
     private readonly JpegEncoder _encoder;
+    private readonly Downscale _downscale = new();           // under _gate, like the encoder
     private readonly Timer _watch;
     private readonly object _gate = new();
     // The JPEG of a picture only a band reads is made when someone asks for it, on the asker's thread and under the
@@ -159,6 +160,11 @@ public sealed class DisplayCapture : IDisposable
                 if (_capture is { Stale: true } stale)
                 {
                     Stop($"capture of '{Name}' restarts: {(stale.FailReason.Length > 0 ? stale.FailReason : "the graphics device was reset")}");   // #32
+                }
+
+                if (_capture is not null && Window is not null && ShownAgain(Window.Handle, _rule))
+                {
+                    return;                                  // minimised (Win+M, Win+D): shown again, the capture goes on by itself
                 }
 
                 if (_capture is not null && (Window is null || !WindowFinder.IsAlive(Window.Handle)
@@ -297,17 +303,59 @@ public sealed class DisplayCapture : IDisposable
         _log?.Invoke($"[{Name}] {why}");
     }
 
+    private int _minimised;                                  // looks in a row that found the window minimised
+
+    /// <summary>
+    /// A minimised window has no picture, and the sim does not open a second pop-out for a display that has one: "show
+    /// desktop" (Win+D, Win+M) left the DUs waiting until someone found the parked window. It is shown again where it is
+    /// parked, without taking the focus. Only a window the configuration parks (a position): one the user keeps on the
+    /// screen is theirs to minimise. Not for ever: a window that stays minimised counts as gone after three looks.
+    /// </summary>
+    private bool ShownAgain(nint window, WindowRule? rule)
+    {
+        if (Pair(_display["position"]) is null || rule is null || !WindowFinder.IsMinimized(window)
+            || WindowFinder.Describe(window) is not { } w || !rule.Match.Matches(w))
+        {
+            _minimised = 0;
+            return false;
+        }
+
+        if (++_minimised > 3)
+        {
+            return false;
+        }
+
+        if (_minimised == 1)
+        {
+            _log?.Invoke($"[{Name}] the window was minimised: shown again where it is parked");
+        }
+
+        WindowFinder.ShowAgain(window);
+        return true;
+    }
+
     /// <summary>The configured window first; else the alternative one (a pop-out of another sim).</summary>
     private (WindowInfo Window, WindowRule Rule)? FindWindow()
     {
         var configured = new WindowRule(WindowMatch.From(_display["match"] as JsonObject),
             _display["crop"] is { } c && c.GetValueKind() == JsonValueKind.Number ? Math.Max(0, (int)c.AsDouble()) : 0,
             _display["tool_window"] is { } t && t.GetValueKind() == JsonValueKind.True);
+        var windows = WindowFinder.Enumerate(minimized: true);       // once for both rules
         foreach (var rule in new[] { configured, _alternative() })
         {
-            if (rule is not null && WindowFinder.Find(rule.Match) is { } found)
+            if (rule is null)
+            {
+                continue;
+            }
+
+            if (WindowFinder.Best(windows.Where(w => !w.Minimized), rule.Match) is { } found)
             {
                 return (found, rule);
+            }
+
+            if (WindowFinder.Best(windows, rule.Match) is { } minimised && ShownAgain(minimised.Handle, rule))
+            {
+                return null;                                 // on the next look it has its size and place again
             }
         }
 
@@ -455,7 +503,7 @@ public sealed class DisplayCapture : IDisposable
 
     private void EncodeAndPublish(byte[] picture, int w, int h)
     {
-        var (pixels, pw, ph) = Downscale.Fit(picture, w, h, w * 4, _settings.MaxSize) ?? (picture, w, h);      // max_size: a smaller picture, sent as such
+        var (pixels, pw, ph) = _downscale.Fit(picture, w, h, w * 4, _settings.MaxSize) ?? (picture, w, h);      // max_size: a smaller picture, sent as such
         if (_slot.WantsPixels)
         {
             // a band on a DU reads the raw pixels: the JPEG is made only if someone asks (a DU showing the display on

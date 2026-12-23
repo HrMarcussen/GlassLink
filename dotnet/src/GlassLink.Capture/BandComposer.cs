@@ -189,7 +189,7 @@ public sealed class BandComposer : IFrameSource, IDisposable
             return;
         }
 
-        for (var y = 0; y < bh; y++)                                // black first: a smaller picture leaves no old edges
+        for (var y = 0; (w < bw || h < bh) && y < bh; y++)          // black first: a smaller picture leaves no old edges
         {
             _canvas.AsSpan(((by + y) * _width + bx) * 4, bw * 4).Clear();
         }

@@ -11,6 +11,7 @@ public sealed class Transcoder(int maxSize, int quality) : IDisposable
 {
     private readonly TJDecompressor _decoder = new();
     private readonly JpegEncoder _encoder = new(quality > 0 ? quality : 85, subsample420: true);      // no quality asked: the DMC's usual
+    private readonly Downscale _downscale = new();
     private readonly object _gate = new();
     private uint _seq;
     private ReadOnlyMemory<byte>? _last;
@@ -35,7 +36,7 @@ public sealed class Transcoder(int maxSize, int quality) : IDisposable
             }
 
             var pixels = _decoder.Decompress(jpeg.ToArray(), TJPixelFormat.BGRA, TJFlags.None, out var w, out var h, out var stride);
-            var (data, dw, dh) = Downscale.Fit(pixels, w, h, stride, maxSize) ?? (pixels, w, h);
+            var (data, dw, dh) = _downscale.Fit(pixels, w, h, stride, maxSize) ?? (pixels, w, h);
             var tight = data == pixels && stride != w * 4 ? Tighten(pixels, w, h, stride) : data;
             return (_last = Store(seq, _encoder.Encode(tight, dw, dh, dw * 4))).Value;
         }

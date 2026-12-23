@@ -21,7 +21,7 @@
 <div id="msg"></div>
 <script>
 (() => {
-  const name = location.pathname.split('/').pop();
+  const name = decodeURIComponent(location.pathname.split('/').pop());
   const q = new URLSearchParams(location.search);
   const showFps = q.get('fps') === '1';
   const rotate = parseInt(q.get('rotate') || '0', 10) || 0;

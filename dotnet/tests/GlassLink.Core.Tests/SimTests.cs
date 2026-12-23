@@ -306,6 +306,17 @@ public class SimTests
     }
 
     [Fact]
+    public void Of_several_windows_a_display_is_the_smallest_and_a_minimised_one_has_no_picture_to_show()
+    {
+        static WindowInfo Window(nint handle, int side, bool minimized = false) =>
+            new(handle, "PFD", "AceApp", "FlightSimulator2024.exe", minimized, new Rect(0, 0, side, side), new Rect(0, 0, side, side), new Rect(0, 0, side, side));
+        var match = new WindowMatch(null, "AceApp", "pfd", null, null, null);
+        Assert.Equal(2, WindowFinder.Best([Window(1, 2000), Window(2, 768), Window(3, 900)], match)!.Handle);     // the pop-out, not the sim itself
+        Assert.Null(WindowFinder.Best([], match));
+        Assert.All(WindowFinder.Enumerate(), w => Assert.True(w.Client.Width > 0 && w.Client.Height > 0));         // the default: none without a picture
+    }
+
+    [Fact]
     public void A_notice_counts_down_before_the_camera_moves_and_stops_when_called_off()
     {
         var said = new List<string>();

@@ -166,6 +166,8 @@ public class RequestGuardTests
         Assert.True(Api.Listed(Du("pfd", "", [])));
         Assert.True(Api.Listed(Du("", "DU1", [])));
         Assert.False(Api.Listed(Du("", "", [])));                                                      // a stranger simply goes
+        // the tray counts what is missing by the same rule: with only tiles, an unplugged DU was not "disconnected" there
+        Assert.True(Du("", "", [("pfd", 0, 0)]).HasScreen && Du("pfd", "", []).HasScreen && !Du("", "DU1", []).HasScreen);
     }
 
     [Fact]
@@ -177,6 +179,8 @@ public class RequestGuardTests
         Assert.True((await Api.Body(http.Request))["auto"]!.GetValue<bool>());
         http.Request.Body = new MemoryStream();
         Assert.Empty(await Api.Body(http.Request));                                       // nothing sent: an empty object, no error
+        http.Request.Body = new MemoryStream("""{"label":"a","label":"b"}"""u8.ToArray());
+        Assert.Empty(await Api.Body(http.Request));                                       // which of the two? neither, and no exception later on
 
         // config.json locked by an editor: a 500 with the reason, not an empty one (review DMC-8)
         var locked = (Microsoft.AspNetCore.Http.HttpResults.ContentHttpResult)await Api.Guarded(() => throw new IOException("config.json is in use"));

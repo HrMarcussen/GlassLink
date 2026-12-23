@@ -296,15 +296,104 @@ public class RegistryAndFirmwareTests
             }
         }
 
-        Assert.Null(GlassLink.Capture.Downscale.Fit(pixels, w, h, w * 4, 64));       // fits already
-        Assert.Equal((48, 16), GlassLink.Capture.Downscale.Fit(pixels, w, h, w * 4, 56) is { } f ? (f.Width, f.Height) : default);   // never past max_size (#62)
-        var (small, sw, sh) = GlassLink.Capture.Downscale.Fit(pixels, w, h, w * 4, 32)!.Value;
+        var downscale = new GlassLink.Capture.Downscale();
+        Assert.Null(downscale.Fit(pixels, w, h, w * 4, 64));       // fits already
+        Assert.Equal((48, 16), downscale.Fit(pixels, w, h, w * 4, 56) is { } f ? (f.Width, f.Height) : default);   // never past max_size (#62)
+        var (small, sw, sh) = downscale.Fit(pixels, w, h, w * 4, 32)!.Value;
         Assert.Equal((32, 16), (sw, sh));
         Assert.Equal(0, small[0]);                                        // left
         Assert.Equal(200, small[31 * 4]);                                 // right
         Assert.Equal(255, small[3]);                                      // alpha kept
-        var (_, ow, oh) = GlassLink.Capture.Downscale.Fit(pixels, w, h, w * 4, 40)!.Value;
+        var (_, ow, oh) = downscale.Fit(pixels, w, h, w * 4, 40)!.Value;
         Assert.Equal((0, 0), (ow % 16, oh % 16));                         // the DU's decoder works in 16 x 16 blocks
+    }
+
+    [Theory]
+    [InlineData(200, 120, 128, 0)]
+    [InlineData(208, 208, 96, 24)]           // rows further apart than they are long, as a decoder may give them
+    [InlineData(97, 333, 160, 4)]
+    public void A_shrunk_picture_is_the_average_of_the_area_each_pixel_covers(int w, int h, int max, int padding)
+    {
+        var stride = w * 4 + padding;
+        var pixels = new byte[stride * h];
+        new Random(5).NextBytes(pixels);
+        var downscale = new GlassLink.Capture.Downscale();
+        downscale.Fit(new byte[64 * 64 * 4], 64, 64, 256, 32);             // another size before: nothing of it stays
+        for (var again = 0; again < 2; again++)
+        {
+            var (small, sw, sh) = downscale.Fit(pixels, w, h, stride, max)!.Value;
+            var (rx, ry) = (w / (double)sw, h / (double)sh);
+            for (var i = 0; i < sw * sh * 4; i += 37)                         // each colour of pixels all over the picture
+            {
+                var (x, y, c) = (i / 4 % sw, i / 4 / sw, i % 4);
+                double sum = 0;
+                for (var sy = (int)(y * ry); sy < Math.Min(h, Math.Ceiling((y + 1) * ry)); sy++)
+                {
+                    for (var sx = (int)(x * rx); sx < Math.Min(w, Math.Ceiling((x + 1) * rx)); sx++)
+                    {
+                        sum += pixels[sy * stride + sx * 4 + c] * (Math.Min((x + 1) * rx, sx + 1) - Math.Max(x * rx, sx)) * (Math.Min((y + 1) * ry, sy + 1) - Math.Max(y * ry, sy));
+                    }
+                }
+
+                Assert.InRange(small[i], sum / rx / ry - 0.51, sum / rx / ry + 0.51);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_removed_display_added_again_has_another_slot_and_odd_sizes_are_refused_in_words()
+    {
+        var (registry, _, _) = Make();
+        using var r = registry;
+        registry.StartAll();
+        var before = registry.Slot("pfd");
+        registry.Remove("pfd");
+        registry.Add("pfd", null);
+        Assert.NotSame(before, registry.Slot("pfd"));                      // what an open viewer's stream looks at to end
+        foreach (var bad in new[] { """{"client_size":[null,768]}""", """{"position":[0,null]}""", """{"client_size":[{},[]]}""" })
+        {
+            Assert.Throws<DisplayException>(() => registry.Update("pfd", (JsonObject)JsonNode.Parse(bad)!));
+        }
+    }
+
+    [Fact]
+    public void A_board_job_that_fails_in_an_unexpected_way_ends_as_failed_and_not_the_dmc()
+    {
+        var said = new List<string>();
+        var boards = new BoardSetup(null!) { Work = (_, _) => throw new ArgumentOutOfRangeException("progress"), Log = said.Add };
+        Assert.True(boards.Start("COM5", install: true));
+        Assert.True(boards.WaitIdle(TimeSpan.FromSeconds(5)));
+        Assert.False(boards.Installing);
+        Assert.False(boards.Job!.Ok);
+        Assert.Contains("ArgumentOutOfRangeException", Assert.Single(said));
+        Assert.True(boards.Start("COM5", install: true));                  // and it can be tried again
+        Assert.True(boards.WaitIdle(TimeSpan.FromSeconds(5)));
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0", "http://*:8765", "http://localhost:8765/", true)]
+    [InlineData("127.0.0.1", "http://127.0.0.1:8765", "http://localhost:8765/", true)]
+    [InlineData("192.168.1.20", "http://192.168.1.20:8765", "http://192.168.1.20:8765/", true)]
+    [InlineData("fd00::20", "http://[fd00::20]:8765", "http://[fd00::20]:8765/", true)]
+    [InlineData("simpc", "http://simpc:8765", "http://localhost:8765/", false)]
+    public void The_status_page_is_opened_where_the_dmc_listens(string host, string listens, string opened, bool understood)
+    {
+        Assert.Equal((listens, opened, understood), (Listen.Url(host, 8765), Listen.LocalUrl(host, 8765), Listen.Understood(host)));
+    }
+
+    [Fact]
+    public void A_port_the_dmc_cannot_have_is_explained_and_one_shared_with_another_program_is_noticed()
+    {
+        string Said(Exception ex) => Listen.Problem(ex, "192.168.1.20", 55900);
+        Assert.Contains("reserved", Said(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.AccessDenied)));
+        Assert.Contains("not an address of this PC", Said(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.AddressNotAvailable)));
+        Assert.Contains("1 to 65535", Said(new ArgumentOutOfRangeException("port")));
+        Assert.Contains("another program", Said(new IOException("address already in use.")));
+
+        var any = new System.Net.IPEndPoint(System.Net.IPAddress.Any, 8765);
+        var wsl = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 8765);
+        Assert.Null(Listen.HeldByAnother(8765, [any, new(System.Net.IPAddress.Loopback, 80)]));
+        Assert.Equal(wsl, Listen.HeldByAnother(8765, [any, wsl]));          // 127.0.0.1:8765 is then that program's page, not ours
     }
 
     [Fact]

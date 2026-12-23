@@ -217,6 +217,47 @@ public class UpdaterTests
         Assert.True(updater.CanInstall);                             // Install can be pressed again
     }
 
+    /// <summary>A download that begins and then goes silent, as when a VPN drops: no error, no more bytes.</summary>
+    private sealed class SilentStream : MemoryStream
+    {
+        private bool _begun;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_begun)
+            {
+                _begun = true;
+                buffer.Span[..4].Fill(1);
+                return 4;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
+
+    [Fact]
+    public async Task A_download_that_goes_silent_ends_and_can_be_tried_again()
+    {
+        HttpResponseMessage Github(HttpRequestMessage r) => r.RequestUri!.ToString().EndsWith("/setup.exe")
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SilentStream()) } : Answer(r, GoodSums());
+        using var updater = new Updater("0.6.2", Config(), _ => { }, new FakeGitHub(Github), AppDir(true), (_, _) => true, () => null,
+            Directory.CreateTempSubdirectory("glasslink-update-download").FullName) { StallLimit = TimeSpan.FromMilliseconds(300) };
+        await updater.CheckAsync();
+        Assert.True(updater.BeginInstall());
+        Until(() => updater.State == "idle" && updater.Error.Length > 0, () => $"state {updater.State} error '{updater.Error}'");
+        Assert.Contains("no connection", updater.Error);
+        Until(() => updater.CanInstall);
+    }
+
+    [Fact]
+    public async Task An_answer_nobody_expected_does_not_leave_the_check_running()
+    {
+        using var updater = new Updater("0.6.2", Config(), _ => { }, new FakeGitHub(_ => throw new InvalidOperationException("a proxy's nonsense")), AppDir(true));
+        await updater.CheckAsync();
+        Assert.Equal(("idle", "GitHub's answer could not be read"), (updater.State, updater.Error));
+    }
+
     [Fact]
     public void Only_a_checkout_may_take_its_updates_from_another_repository()
     {

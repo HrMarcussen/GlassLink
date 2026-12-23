@@ -226,6 +226,12 @@ public sealed class AutoPopout : IDisposable
             return;
         }
 
+        if (CameraLock.Owner is { Length: > 0 } owner)
+        {
+            State = Busy(owner);                             // no notice for a click that cannot come yet
+            return;
+        }
+
         // The camera is about to move: said first, over the sim and on the status page, for a few seconds in which it can
         // be called off (switched off, a Learn, out of the cockpit, the DMC quitting) without anything having moved
         var asked = Environment.TickCount64 <= _askedUntil;
@@ -239,16 +245,18 @@ public sealed class AutoPopout : IDisposable
             return;
         }
 
+        if (!CameraLock.TryEnter("the automatic pop-out"))
+        {
+            Notice(null);
+            State = Busy(CameraLock.Owner);                  // nothing tried yet: what was asked for still is, at the next look
+            return;
+        }
+
         _lastAttempt = now;
         _askedUntil = long.MinValue / 2;
         State = new("running", $"popping out {string.Join(", ", todo)} ('{_camera.Title}', profile '{profile.Key}')", todo, DateTime.Now);
         _log($"auto pop-out: {string.Join(", ", todo)} missing, aircraft '{_camera.Title}' in cockpit -> popping out with profile '{profile.Key}'");
-        if (!CameraLock.TryEnter("the automatic pop-out"))
-        {
-            Notice(null);
-            State = new("waiting", $"the camera is busy ({CameraLock.Owner}); popping out afterwards", todo, State.LastAttempt);
-            return;
-        }
+        AutoPopoutState Busy(string by) => new("waiting", $"the camera is busy ({by}); popping out afterwards", todo, State.LastAttempt);
 
         IReadOnlyList<string> done;
         try

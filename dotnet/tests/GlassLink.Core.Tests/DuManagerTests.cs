@@ -59,6 +59,29 @@ public class DuManagerTests
     }
 
     [Fact]
+    public async Task A_look_for_dus_that_comes_while_one_is_running_is_skipped()
+    {
+        using var busy = new ManualResetEventSlim();
+        using var inside = new ManualResetEventSlim();
+        var looks = 0;
+        using var manager = new DuManager(new ConfigFile([]), _ => null, () =>
+        {
+            Interlocked.Increment(ref looks);
+            inside.Set();
+            busy.Wait();
+            return [];
+        }, _ => throw new InvalidOperationException("nothing to open"));
+        var first = Task.Run(manager.ScanOnce);
+        Assert.True(inside.Wait(3000));
+        manager.ScanOnce();                                           // the 2 s timer again: returns at once, opens nothing
+        Assert.Equal(1, looks);
+        busy.Set();
+        await first.WaitAsync(TimeSpan.FromSeconds(3));
+        manager.ScanOnce();
+        Assert.Equal(2, looks);                                       // the next one looks again
+    }
+
+    [Fact]
     public void A_band_covers_the_rows_of_the_tiles_in_whole_blocks_and_stays_on_the_screen()
     {
         static DuConnection.Tile T(int x, int y, int w, int h) => new(x, y, w, h);

@@ -50,15 +50,18 @@ Source: "..\dist\GlassLink-{#Version}\*"; DestDir: "{app}"; Flags: recursesubdir
 Name: "{group}\GlassLink DMC"; Filename: "{app}\GlassLink.exe"; Comment: "Starts the DMC, or opens its status page when it is running"
 Name: "{group}\Uninstall GlassLink DMC"; Filename: "{uninstallexe}"
 
+; The tasks are for a setup someone clicks through. An update (/update=1, silent) runs with the choices of the last setup,
+; and would bring back what the user has switched off since (in the tray menu, or the firewall rule): it leaves them alone.
+
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GlassLink DMC"; ValueData: """{app}\GlassLink.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GlassLink DMC"; ValueData: """{app}\GlassLink.exe"""; Flags: uninsdeletevalue; Tasks: autostart; Check: not IsUpdate
 
 [Run]
 ; delete first, then add: an upgrade must not pile up copies of the rule (#46)
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""GlassLink DMC"""; Flags: runhidden; Tasks: firewall
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""GlassLink DMC"" dir=in action=allow program=""{app}\GlassLink.exe"" enable=yes profile=private"; Flags: runhidden; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""GlassLink DMC"""; Flags: runhidden; Tasks: firewall; Check: not IsUpdate
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""GlassLink DMC"" dir=in action=allow program=""{app}\GlassLink.exe"" enable=yes profile=private"; Flags: runhidden; Tasks: firewall; Check: not IsUpdate
 ; the sim's exe.xml is in the profile of the user who runs the setup: as that user, not as the administrator
-Filename: "{app}\GlassLink.exe"; Parameters: "--add-sim-entry"; Flags: runhidden runasoriginaluser; Tasks: withsim
+Filename: "{app}\GlassLink.exe"; Parameters: "--add-sim-entry"; Flags: runhidden runasoriginaluser; Tasks: withsim; Check: not IsUpdate
 ; as the user who runs the setup, not with the setup's administrator rights
 Filename: "{app}\GlassLink.exe"; Description: "Start the GlassLink DMC now"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; an update started from the DMC's status page (/update=1) is silent: start the new DMC again when it is done (#76),

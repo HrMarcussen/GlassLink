@@ -53,17 +53,21 @@ public sealed class ConfigFile
         {
             // A save cut short by a crash leaves an empty or half file: the previous save is kept next to it (#30).
             var backup = path + ".bak";
-            if (File.Exists(backup))
+            if (File.Exists(backup) && TryParse(backup) is { } saved)
             {
-                return new ConfigFile(Parse(backup), path) { LoadedFromBackup = true };
+                return new ConfigFile(saved, path) { LoadedFromBackup = true };
             }
 
-            throw new InvalidDataException($"{path} cannot be read ({ex.Message}) and there is no {Path.GetFileName(backup)} to fall back to", ex);
+            throw new InvalidDataException($"{path} cannot be read ({ex.Message}) and there is no readable {Path.GetFileName(backup)} to fall back to", ex);
         }
     }
 
+    /// <summary>For JSON that people write: a key given twice is an error here, with its place. Without this a JsonObject
+    /// throws an ArgumentException at the first look into it, which nothing expects. A comma too many is no error.</summary>
+    public static readonly JsonDocumentOptions ReadOptions = new() { AllowDuplicateProperties = false, AllowTrailingCommas = true };
+
     private static JsonObject Parse(string file) =>
-        JsonNode.Parse(File.ReadAllText(file)) as JsonObject ?? throw new InvalidDataException($"{file} does not hold a JSON object");
+        JsonNode.Parse(File.ReadAllText(file), documentOptions: ReadOptions) as JsonObject ?? throw new InvalidDataException($"{file} does not hold a JSON object");
 
     private static JsonObject? TryParse(string file)
     {

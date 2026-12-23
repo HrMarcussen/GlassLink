@@ -62,6 +62,10 @@ public sealed class Updater : IDisposable
     /// after this time means the setup program was closed or failed before it got there.</summary>
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromMinutes(3);
 
+    /// <summary>How long GitHub may say nothing: a connection that drops without a word (a VPN, a PC that slept) would else
+    /// leave the page at "downloading" until GlassLink is restarted. The whole download may take as long as it needs.</summary>
+    public TimeSpan StallLimit { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>This DMC was started by the sim ("Start and stop with the simulator"): the updated one is started so too.</summary>
     public bool StartedWithSim { get; init; } = Environment.GetCommandLineArgs().Contains(SimLaunch.WithSimFlag);
     private readonly Func<string, string, bool> _launch;
@@ -135,7 +139,8 @@ public sealed class Updater : IDisposable
                 request.Headers.IfNoneMatch.ParseAdd(_etag);    // unchanged: 304, which does not count against the rate limit
             }
 
-            using var response = await _http.SendAsync(request).ConfigureAwait(false);
+            using var limit = new CancellationTokenSource(StallLimit);
+            using var response = await _http.SendAsync(request, limit.Token).ConfigureAwait(false);
             Checked = DateTime.UtcNow;
             switch (response.StatusCode)
             {
@@ -147,7 +152,7 @@ public sealed class Updater : IDisposable
                     break;
                 case HttpStatusCode.OK:
                     var was = Latest?.Version;
-                    Latest = Release.From(JsonNode.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false)), DownloadPrefix);
+                    Latest = Release.From(JsonNode.Parse(await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false)), DownloadPrefix);
                     _etag = response.Headers.ETag?.ToString();
                     Error = Latest is null ? "GitHub's answer was not a release" : "";
                     if (Available && Latest!.Version != was)
@@ -161,10 +166,14 @@ public sealed class Updater : IDisposable
                     break;
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        catch (Exception ex)                                 // started from a timer: nobody else would hear of it
         {
             Checked = DateTime.UtcNow;
-            Error = ex is System.Text.Json.JsonException ? "GitHub's answer could not be read" : "no connection to GitHub";
+            Error = NoConnection(ex) ? "no connection to GitHub" : "GitHub's answer could not be read";
+            if (!NoConnection(ex) && ex is not System.Text.Json.JsonException)
+            {
+                _log($"update: {ex.GetType().Name}: {ex.Message}");
+            }
         }
         finally
         {
@@ -172,6 +181,8 @@ public sealed class Updater : IDisposable
             Interlocked.Exchange(ref _busy, 0);
         }
     }
+
+    private static bool NoConnection(Exception ex) => ex is HttpRequestException or OperationCanceledException or HttpIOException;
 
     /// <summary>Starts the download and installation; false (with the reason in <see cref="Error"/>) when it cannot.</summary>
     public bool BeginInstall()
@@ -203,7 +214,8 @@ public sealed class Updater : IDisposable
         try
         {
             (State, Progress, Error) = ("downloading", 0, "");
-            var sums = ParseSums(await _http.GetStringAsync(release.Sums!.Url).ConfigureAwait(false));
+            using var stall = new CancellationTokenSource(StallLimit);       // set anew with everything that arrives
+            var sums = ParseSums(await _http.GetStringAsync(release.Sums!.Url, stall.Token).ConfigureAwait(false));
             if (!sums.TryGetValue(installer.Name, out var expected))
             {
                 throw new InvalidDataException($"{installer.Name} is not in the release's checksums");
@@ -215,17 +227,19 @@ public sealed class Updater : IDisposable
             }
 
             Directory.CreateDirectory(folder);
-            using (var response = await _http.GetAsync(installer.Url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+            stall.CancelAfter(StallLimit);
+            using (var response = await _http.GetAsync(installer.Url, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();
                 var total = response.Content.Headers.ContentLength ?? installer.Size;
-                await using var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                await using var source = await response.Content.ReadAsStreamAsync(stall.Token).ConfigureAwait(false);
                 await using var target = File.Create(file);
                 var buffer = new byte[81920];
                 long done = 0;
                 int n;
-                while ((n = await source.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+                while ((n = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false)) > 0)
                 {
+                    stall.CancelAfter(StallLimit);
                     await target.WriteAsync(buffer.AsMemory(0, n)).ConfigureAwait(false);
                     done += n;
                     Progress = total > 0 ? Math.Min(1, (double)done / total) : 0;
@@ -271,9 +285,9 @@ public sealed class Updater : IDisposable
                 }, TaskScheduler.Default);
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception ex)                                 // whatever it is: the page must not stay at "downloading"
         {
-            Error = ex is HttpRequestException or TaskCanceledException ? "the download failed: no connection to GitHub" : ex.Message;
+            Error = NoConnection(ex) ? "the download failed: no connection to GitHub" : ex.Message;
             _log($"update: {Error}");
             State = "idle";
             locked?.Dispose();
@@ -318,7 +332,7 @@ public sealed class Updater : IDisposable
         {
             File.Delete(file);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
     }

@@ -7,7 +7,11 @@ namespace GlassLink.Core.Du;
 /// <summary>One row of the DU list: what the configuration says plus what the DU reports.</summary>
 public sealed record DuStatus(string Serial, string Label, string Display, int Trim, bool Alive, string Error, DuInfo? Info, DuStats? Stats,
     long FramesSent, double? PingMs, int? BrightnessSent, double? BrightnessSim, OtaStatus Ota, IReadOnlyList<string> Health,
-    int? Screen, IReadOnlyList<(string Display, int X, int Y)> Tiles, IReadOnlyList<(string Display, DuConnection.Tile Tile)> Layout, bool Cards, string LayoutProblem);
+    int? Screen, IReadOnlyList<(string Display, int X, int Y)> Tiles, IReadOnlyList<(string Display, DuConnection.Tile Tile)> Layout, bool Cards, string LayoutProblem)
+{
+    /// <summary>It is set up to show something, one display or tiles: missing when it is not connected.</summary>
+    public bool HasScreen => Display.Length > 0 || Tiles.Count > 0;
+}
 
 /// <summary>
 /// Finds DUs as they are plugged in, gives each its display from the configuration, and carries the user's commands.
@@ -80,7 +84,28 @@ public sealed class DuManager : IDisposable
     }
 
     // -- hot-plug -----------------------------------------------------------------------------------
+    private int _scanning;
+
+    /// <summary>Looks for DUs once. One at a time: the timer comes every 2 s whether or not the last look is done, and a
+    /// second one would open a DU whose old connection the first is still closing.</summary>
     public void ScanOnce()
+    {
+        if (Interlocked.Exchange(ref _scanning, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Scan();
+        }
+        finally
+        {
+            Volatile.Write(ref _scanning, 0);
+        }
+    }
+
+    private void Scan()
     {
         IReadOnlyList<string> paths;
         try

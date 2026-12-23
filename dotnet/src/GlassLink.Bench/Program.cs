@@ -7,6 +7,7 @@
 //        a layout of tiles on one DU (its HDMI mode must fit: see mode), then test pictures to every tile; --cards shows
 //        the tiles as test cards instead
 //   GlassLink.Bench mode <0..4> --serial <prefix>          set a DU's HDMI mode (0 768x768, 1 1024x768, 2 800x600, 3 1280x720, 4 1920x1080 at 30 Hz); it restarts
+//   GlassLink.Bench panel on|off --serial <prefix> [--seconds 6]   an integrated DU's panel power, and what its STATS say
 //   GlassLink.Bench ident [--seconds 5]                   show each DU's label on its panel
 //   GlassLink.Bench manage [--seconds 20] [--config ../config.json]   the DU manager with the real assignments
 //   GlassLink.Bench run [--seconds 30] [--config ../config.json] [--sim] [--close-all]
@@ -371,9 +372,9 @@ switch (command)
             du.SetBrightness(tb);
         }
 
-        du.SetLayout(layout, args.Contains("--cards"));
         if (args.Contains("--cards"))
         {
+            du.SetScreen(null, layout, [], cards: true);
             Console.WriteLine($"showing {layout.Count} test card(s) for {Option("--seconds", 20)} s");
             Thread.Sleep(Option("--seconds", 20) * 1000);
             break;
@@ -424,7 +425,7 @@ static void StreamTiles(DuConnection du, List<DuConnection.Tile> layout, int sec
     Console.WriteLine($"rendering {layout.Count} test pictures ({string.Join(", ", layout.Select(t => $"{t.Width}x{t.Height}"))}, {fps} fps each for {seconds} s)...");
     var slots = layout.Select((t, i) => new FrameSlot($"tile{i}")).ToArray();
     var cycles = layout.Select((t, i) => Pattern.Render(t.Width, t.Height, 60, i % 2, $"TILE {i + 1}")).ToList();
-    du.TileSources = slots;
+    du.SetScreen(null, layout, slots);
     var watch = Stopwatch.StartNew();
     var frame = 0;
     var lastReport = 0L;
@@ -455,8 +456,7 @@ static void StreamTiles(DuConnection du, List<DuConnection.Tile> layout, int sec
         }
     }
 
-    du.TileSources = new IFrameSource?[slots.Length];
-    du.SetLayout([]);
+    du.SetScreen(null, [], []);
 }
 
 static void Stream(List<DuConnection> connections, int seconds, int fps, int width = 768, int height = 768)

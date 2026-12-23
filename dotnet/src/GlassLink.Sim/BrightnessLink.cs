@@ -14,8 +14,7 @@ public sealed record BrightnessStatus(bool Running, string Aircraft, IReadOnlyDi
 public sealed class BrightnessLink(ConfigFile config, SimConnectClient sim, SimCamera camera)
 {
     private readonly Dictionary<string, SimVariable> _variables = [];
-    private string _profileFor = "";
-    private AircraftProfile? _profile;
+    private volatile Tuple<string, AircraftProfile?> _profile = new("", null);      // the aircraft and its profile, always of each other
     private long _dimmingChecked = long.MinValue / 2;
     private string? _standdown;
 
@@ -69,13 +68,13 @@ public sealed class BrightnessLink(ConfigFile config, SimConnectClient sim, SimC
 
     private AircraftProfile? Profile()
     {
-        var title = camera.Title;
-        if (title != _profileFor)
+        var (title, known) = (camera.Title, _profile);
+        if (title != known.Item1)
         {
-            (_profileFor, _profile) = (title, Profiles.Select(config.Snapshot(), title));
+            _profile = known = new(title, Profiles.Select(config.Snapshot(), title));
         }
 
-        return _profile;
+        return known.Item2;
     }
 
     /// <summary>The name of the aircraft's own dimming mode if it is switched on (looked up every 5 s).</summary>

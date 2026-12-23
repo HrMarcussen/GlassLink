@@ -249,24 +249,10 @@ public sealed class DuConnection : IDisposable
     private bool Has(string cap) => InfoJson is { } j && j.ValueKind == JsonValueKind.Object && j.TryGetProperty("caps", out var caps) && caps.ValueKind == JsonValueKind.Array
                                     && caps.EnumerateArray().Any(c => c.ValueKind == JsonValueKind.String && c.GetString() == cap);
 
-    /// <summary>Gives the DU a layout (or takes it away with an empty list) and, with <paramref name="cards"/>, shows
-    /// the tiles as test cards for lining them up with the panel's cutouts. A layout replaces the single display; the
-    /// sources per tile follow separately (<see cref="TileSources"/>), sources of tiles that stay are kept.</summary>
-    public void SetLayout(IReadOnlyList<Tile> tiles, bool cards = false)
-    {
-        lock (_screenGate)
-        {
-            var old = _screen;
-            var sources = new IFrameSource?[tiles.Count];
-            Array.Copy(old.Sources, sources, Math.Min(old.Sources.Length, sources.Length));
-            _screen = new Screen(tiles.Count > 0 ? null : old.Single, [.. tiles], sources, cards);
-            SendLayoutLocked();
-        }
-    }
-
     /// <summary>The whole screen in one step: one display (<paramref name="tiles"/> empty) or a layout with the display of
-    /// each tile. Layout and sources change together, so no picture of a display goes to a tile meant for another
-    /// (review CORE-5); the layout goes to the DU only when it changed.</summary>
+    /// each tile (null = nothing there yet). Layout and sources change together, so no picture of a display goes to a tile
+    /// meant for another (review CORE-5); the layout goes to the DU only when it changed. With <paramref name="cards"/>
+    /// the DU shows the tiles as test cards, for lining them up with the panel's cutouts.</summary>
     public void SetScreen(IFrameSource? single, IReadOnlyList<Tile> tiles, IReadOnlyList<IFrameSource?> sources, bool cards = false)
     {
         lock (_screenGate)
@@ -283,38 +269,13 @@ public sealed class DuConnection : IDisposable
             {
                 SendLayoutLocked();
             }
-        }
 
-        SendAssigned();
+            SendAssigned();
+        }
     }
 
     /// <summary>The display of every tile (null = nothing there yet), in layout order.</summary>
-    public IFrameSource?[] TileSources
-    {
-        get => (IFrameSource?[])_screen.Sources.Clone();
-        set
-        {
-            bool before, after;
-            lock (_screenGate)
-            {
-                var old = _screen;
-                if (value.Length != old.Layout.Length)
-                {
-                    _log?.Invoke($"DU {Short}: {value.Length} tile source(s) for a layout of {old.Layout.Length}");
-                }
-
-                var sources = new IFrameSource?[old.Layout.Length];
-                Array.Copy(value, sources, Math.Min(value.Length, sources.Length));
-                _screen = old with { Sources = sources };
-                (before, after) = (old.HasSource, _screen.HasSource);
-            }
-
-            if (before != after)
-            {
-                SendAssigned();
-            }
-        }
-    }
+    public IReadOnlyList<IFrameSource?> TileSources => _screen.Sources;
 
     /// <summary>The layout as the DU gets it. Called under <see cref="_screenGate"/>, so no frame chosen for an older
     /// screen can follow it.</summary>
@@ -346,9 +307,8 @@ public sealed class DuConnection : IDisposable
             lock (_screenGate)
             {
                 _screen = _screen with { Single = value };
+                SendAssigned();
             }
-
-            SendAssigned();
         }
     }
 
@@ -357,21 +317,26 @@ public sealed class DuConnection : IDisposable
 
     /// <summary>What the DU is to show, with its label and the display's name (#81): 0 nothing assigned, 1 its pictures
     /// come, 2 assigned but its display has no window (the sim is not showing it: the DU says it waits, instead of
-    /// keeping an old picture up). Repeated every 2 s, which also tells the DU that a DMC is there.</summary>
+    /// keeping an old picture up). Repeated every 2 s, which also tells the DU that a DMC is there. Under
+    /// <see cref="_screenGate"/>: the heartbeat of the DU's thread must not follow a change with what was before it.</summary>
     private void SendAssigned()
     {
-        var screen = _screen;
-        var sources = (screen.Layout.Length > 0 ? screen.Sources : [screen.Single]).OfType<IFrameSource>().ToList();
-        var state = sources.Count == 0 ? 0u : sources.Any(s => s.Live) ? 1u : 2u;
-        if (state == 1 && _stateSent != 1)
+        lock (_screenGate)
         {
-            _resend = true;                                  // it showed "waiting" (or nothing) and forgot the picture (review CORE-1)
+            var screen = _screen;
+            var sources = (screen.Layout.Length > 0 ? screen.Sources : [screen.Single]).OfType<IFrameSource>().ToList();
+            var state = sources.Count == 0 ? 0u : sources.Any(s => s.Live) ? 1u : 2u;
+            if (state == 1 && _stateSent != 1)
+            {
+                _resend = true;                              // it showed "waiting" (or nothing) and forgot the picture (review CORE-1)
+            }
+
+            _stateSent = state;
+            var names = Utf8Prefix(string.Join(" · ", sources.Select(s => s.Title).Distinct()), 63);     // what the DU keeps of it
+            _assignedSentAt = Environment.TickCount64;
+            Send(MessageType.SetAssigned, Encoding.UTF8.GetBytes($"{Utf8Prefix(Label, 31)}\n{names}"), arg: state);
         }
 
-        _stateSent = state;
-        var names = string.Join(" · ", sources.Select(s => s.Title).Distinct());
-        _assignedSentAt = Environment.TickCount64;
-        Send(MessageType.SetAssigned, Encoding.UTF8.GetBytes($"{Utf8Prefix(Label, 31)}\n{names}"), arg: state);
         SendPanelPower();
     }
 

@@ -475,16 +475,13 @@ public class DuConnectionTests
             switch (round % 3)
             {
                 case 0:
-                    conn.SetLayout(two);
-                    conn.TileSources = [a, b];
+                    conn.SetScreen(null, two, [a, b]);
                     break;
                 case 1:
-                    conn.SetLayout([two[0]]);                       // shrinks while tile 2 may be in flight
-                    conn.TileSources = [a];
+                    conn.SetScreen(null, [two[0]], [a]);            // shrinks while tile 2 may be in flight
                     break;
                 default:
-                    conn.SetLayout([]);
-                    conn.Source = single;
+                    conn.SetScreen(single, [], []);
                     break;
             }
 
@@ -518,8 +515,7 @@ public class DuConnectionTests
         conn.Start();
         Until(() => conn.Info is not null);
         var quiet = new CountingSource("quiet");
-        conn.SetLayout([new DuConnection.Tile(0, 0, 16, 16), new DuConnection.Tile(16, 0, 16, 16)]);
-        conn.TileSources = [quiet, null];                         // the last tile in the rotation has no display
+        conn.SetScreen(null, [new DuConnection.Tile(0, 0, 16, 16), new DuConnection.Tile(16, 0, 16, 16)], [quiet, null]);   // the last tile in the rotation has no display
         Thread.Sleep(500);
         Assert.InRange(quiet.Looks, 1, 400);                        // a busy loop looks hundreds of thousands of times
     }
@@ -575,6 +571,56 @@ public class DuConnectionTests
         var label = du.Of(MessageType.ShowIdent)[0].Payload;
         Assert.Equal(30, label.Length);
         Assert.DoesNotContain('�', Encoding.UTF8.GetString(label.Span));
+    }
+
+    [Fact]
+    public void The_displays_names_are_cut_to_the_63_bytes_the_du_keeps_between_letters()
+    {
+        var du = new FakeDu();
+        using var conn = new DuConnection(du) { Source = new FrameSlot("a") { Title = "x" + new string('ø', 40) } };
+        conn.Start();
+        Until(() => du.Of(MessageType.SetAssigned).Count > 0);
+        Assert.Equal("\nx" + new string('ø', 31), du.Of(MessageType.SetAssigned)[^1].Text());       // 1 + 62 bytes, no half letter
+    }
+
+    /// <summary>A display whose state takes a moment to tell: a heartbeat caught in it overlaps what the user does.</summary>
+    private sealed class SlowToTell(string name) : IFrameSource
+    {
+        public readonly ManualResetEventSlim Asked = new();
+
+        public string Name { get; } = name;
+
+        public bool Live
+        {
+            get
+            {
+                Asked.Set();
+                Thread.Sleep(150);
+                return true;
+            }
+        }
+
+        public Frame? Latest => null;
+
+        public Frame? WaitNewer(uint afterSeq, int timeoutMs)
+        {
+            Thread.Sleep(timeoutMs);
+            return null;
+        }
+    }
+
+    [Fact]
+    public void A_heartbeat_never_tells_the_du_what_it_showed_before_a_change()
+    {
+        var du = new FakeDu();
+        var slow = new SlowToTell("slow");
+        using var conn = new DuConnection(du) { Source = slow };
+        slow.Asked.Reset();
+        conn.Start();                                                // its first SET_ASSIGNED is on its way, caught in Live
+        Assert.True(slow.Asked.Wait(3000));
+        conn.Source = null;                                          // the user takes the display off meanwhile
+        Thread.Sleep(400);
+        Assert.Equal(0u, du.Of(MessageType.SetAssigned)[^1].Arg);    // not "its pictures come" for the 2 s to the next one
     }
 
     [Fact]

@@ -31,6 +31,30 @@ public class ConfigTests
     }
 
     [Fact]
+    public void A_key_given_twice_by_hand_is_a_broken_file_and_a_comma_too_many_is_not()
+    {
+        var dir = Directory.CreateTempSubdirectory("glasslink-config").FullName;
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            File.WriteAllText(path, """{"server":{"port":8765},"displays":{"pfd":{},},}""");
+            Assert.False(ConfigFile.Load(path).LoadedFromBackup);         // read as meant, not thrown away for the last save
+
+            File.WriteAllText(path, """{"displays":{"pfd":{"fps":30},"pfd":{"fps":20}}}""");      // a copied block, not renamed
+            var said = Assert.Throws<InvalidDataException>(() => ConfigFile.Load(path)).Message;   // not an ArgumentException somewhere later
+            Assert.Contains("pfd", said);
+            File.WriteAllText(path + ".bak", """{"server":{"port":8766}}""");
+            Assert.True(ConfigFile.Load(path).LoadedFromBackup);
+            File.WriteAllText(path + ".bak", "{");                       // both broken: said in the same words
+            Assert.Throws<InvalidDataException>(() => ConfigFile.Load(path));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void The_file_says_its_format_from_the_first_save_and_a_newer_ones_number_stays()
     {
         var old = new ConfigFile((JsonObject)JsonNode.Parse("""{"server":{"port":8765}}""")!);

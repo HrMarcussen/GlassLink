@@ -250,6 +250,8 @@ public sealed class Advisor(Func<GpuFacts>? gpuFacts = null, Func<SimFacts>? sim
             _previous.Remove(gone);
             Rates.Remove(gone);
             _slowSince.Remove(gone);
+            _fastSince.Remove(gone);
+            _reportedSlow.Remove(gone);
         }
 
         return slow;

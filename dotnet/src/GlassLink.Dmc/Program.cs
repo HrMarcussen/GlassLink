@@ -45,9 +45,9 @@ internal static class Program
 
                 SimLaunch.Set(add, Option("--config") ?? DefaultConfigPath());
             }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Xml.XmlException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Xml.XmlException or UnauthorizedAccessException or ArgumentException)
             {
-                return 1;
+                return 1;                                    // ArgumentException: an encoding this PC does not know
             }
 
             return 0;
@@ -88,7 +88,7 @@ internal static class Program
                 return 0;
             }
 
-            return QuitRunning(RunningPort(configPath, Option("--port")), single);
+            return QuitRunning(RunningUrl(configPath, Option("--port")), single);
         }
 
         if (!first)
@@ -102,7 +102,7 @@ internal static class Program
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             if (StatusWindow.Available)
             {
-                var runningUrl = $"http://localhost:{RunningPort(configPath, Option("--port"))}/";
+                var runningUrl = RunningUrl(configPath, Option("--port"));
                 single.Dispose();                            // this window must not keep the DMC's mutex alive (#36)
                 StatusWindow.RunAlone(runningUrl);
                 return 0;
@@ -144,9 +144,7 @@ internal static class Program
 
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.ClearProviders();                    // the DMC has its own log; the web server stays quiet
-        // "0.0.0.0" in the configuration means every interface: IPv6 too, so that "localhost" (::1 first on Windows)
-        // connects at once instead of after a 2 s fallback to 127.0.0.1
-        builder.WebHost.UseUrls(host is "0.0.0.0" or "::" or "*" ? $"http://*:{port}" : $"http://{host}:{port}");
+        builder.WebHost.UseUrls(Listen.Url(host, port));
         builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(5));
         var app = builder.Build();
         app.Use(RequestGuard.SecurityHeaders());
@@ -156,25 +154,36 @@ internal static class Program
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15), KeepAliveTimeout = TimeSpan.FromSeconds(15) });
         Api.Map(app, dmc, () => app.Lifetime.StopApplication());
 
+        var other = Listen.HeldByAnother(port);
         try
         {
             app.StartAsync().GetAwaiter().GetResult();
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or ArgumentException or FormatException or InvalidOperationException)
         {
-            dmc.Log($"cannot listen on {host}:{port}: {ex.Message} (is another program using the port?)");
+            // in use (IOException), reserved by Windows or not this PC's address (SocketException), not a port at all
+            var why = Listen.Problem(ex, host, port);
+            dmc.Log($"cannot listen on {host}:{port}: {ex.GetType().Name}: {ex.Message}");
             if (!args.Contains("--no-tray"))
             {
-                MessageBox.Show($"The GlassLink DMC cannot use port {port}: {ex.Message}\n\nIs another program using it? The port can be changed with \"server.port\" in config.json.",
-                    "GlassLink DMC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show($"The GlassLink DMC cannot start its status page.\n\n{why}", "GlassLink DMC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
             return 1;
         }
 
         dmc.Start();
-        var url = $"http://localhost:{port}/";
+        var url = Listen.LocalUrl(host, port);
         dmc.Log($"status page: {url}");
+        if (!Listen.Understood(host))
+        {
+            dmc.Log($"\"server.host\" in the configuration ('{host}') is not an IP address: listening on every address of this PC");
+        }
+
+        if (other is not null)
+        {
+            dmc.Log($"another program has port {port} too, on {other.Address}: open the status page as {url}, http://{other}/ is that program's");
+        }
 
         if (args.Contains("--no-tray"))
         {
@@ -262,13 +271,13 @@ internal static class Program
 
     /// <summary>Asks the running DMC to stop (POST /shutdown, the same as the tray's Quit: captures and DUs are closed in
     /// order, never killed) and waits until it has gone. 0 when it has, 1 when it did not go within 20 s.</summary>
-    private static int QuitRunning(int port, Mutex single)
+    private static int QuitRunning(string url, Mutex single)
     {
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             using var body = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");     // the request guard wants JSON
-            http.PostAsync($"http://localhost:{port}/shutdown", body).GetAwaiter().GetResult();
+            http.PostAsync($"{url}shutdown", body).GetAwaiter().GetResult();
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
@@ -292,22 +301,20 @@ internal static class Program
         return 0;
     }
 
-    /// <summary>The port of the DMC that is already running: the same answer it came to itself, without starting anything.</summary>
-    private static int RunningPort(string configPath, string? option)
+    /// <summary>The status page of the DMC that is already running: the same answer it came to itself, without starting anything.</summary>
+    private static string RunningUrl(string configPath, string? option)
     {
-        if (int.TryParse(option, out var port))
-        {
-            return port;
-        }
-
+        JsonNode? server = null;
         try
         {
-            return DmcRuntime.PortFrom(JsonNode.Parse(File.ReadAllText(configPath))?["server"]);
+            server = JsonNode.Parse(File.ReadAllText(configPath), documentOptions: ConfigFile.ReadOptions)?["server"] as JsonObject;
         }
         catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return 8765;
+            // the defaults then
         }
+
+        return Listen.LocalUrl(server?["host"].Text() ?? "0.0.0.0", int.TryParse(option, out var port) ? port : DmcRuntime.PortFrom(server));
     }
 
     private static string? FindUpwards(string file)

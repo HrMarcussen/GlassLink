@@ -24,6 +24,8 @@ public sealed class StatusWindow : Form
     private readonly Action<string> _log;
     private readonly string _url;
     private Rectangle _normal;
+    private double _zoom = ReadState()?.Zoom is { } z and > 0.2 and < 5 ? z : 1.0;      // kept here: the control cannot say once its browser is gone
+    private static long _failedAt = long.MinValue / 2;
 
     private StatusWindow(string url, Action<string> log)
     {
@@ -127,8 +129,13 @@ public sealed class StatusWindow : Form
                     _log($"status window: could not open the viewer: {ex.Message}");
                 }
             };
-            _web.ZoomFactor = ReadState()?.Zoom is > 0.2 and < 5 ? ReadState()!.Zoom : 1.0;
-            _web.ZoomFactorChanged += (_, _) => Save();                // Ctrl + wheel: text size is remembered
+            core.ProcessFailed += (_, e) => Failed(e.ProcessFailedKind, e.Reason);
+            _web.ZoomFactor = _zoom;
+            _web.ZoomFactorChanged += (_, _) =>                        // Ctrl + wheel: text size is remembered
+            {
+                _zoom = _web.ZoomFactor;
+                Save();
+            };
             core.Navigate(_url);
         }
         catch (Exception ex)
@@ -136,6 +143,38 @@ public sealed class StatusWindow : Form
             _log($"status window: {ex.GetType().Name}: {ex.Message}");
             Close();
         }
+    }
+
+    /// <summary>A part of WebView2 ended (a graphics driver that reset, too little memory): the window would stay blank. The
+    /// page is loaded again; when the whole browser has gone, only a new window can show it. Twice within 30 s: closed,
+    /// and the tray opens it again.</summary>
+    private void Failed(CoreWebView2ProcessFailedKind kind, CoreWebView2ProcessFailedReason reason)
+    {
+        var browser = kind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
+        if (!browser && kind is not (CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive))
+        {
+            _log($"status window: WebView2 {kind} ({reason}): it recovers by itself");
+            return;
+        }
+
+        var again = Environment.TickCount64 - _failedAt > 30_000;
+        _failedAt = Environment.TickCount64;
+        _log($"status window: WebView2 {kind} ({reason}): {(!again ? "closed" : browser ? "opened again" : "page loaded again")}");
+        BeginInvoke(() =>                                    // not inside the control's own event
+        {
+            if (again && !browser)
+            {
+                _web.CoreWebView2?.Reload();
+                return;
+            }
+
+            var ours = ReferenceEquals(_open, this);         // not the window of a second start, which ends with it
+            Close();
+            if (again && ours)
+            {
+                Open(_url, _log);
+            }
+        });
     }
 
     /// <summary>True for an http address of this DMC (same host name and port as the page it opened).</summary>
@@ -274,8 +313,7 @@ public sealed class StatusWindow : Form
         try
         {
             Directory.CreateDirectory(Folder);
-            var zoom = _web.CoreWebView2 is not null ? _web.ZoomFactor : ReadState()?.Zoom ?? 1.0;
-            File.WriteAllText(StateFile, JsonSerializer.Serialize(new State(_normal.X, _normal.Y, _normal.Width, _normal.Height, WindowState == FormWindowState.Maximized, zoom)));
+            File.WriteAllText(StateFile, JsonSerializer.Serialize(new State(_normal.X, _normal.Y, _normal.Width, _normal.Height, WindowState == FormWindowState.Maximized, _zoom)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
