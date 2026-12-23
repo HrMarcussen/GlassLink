@@ -23,6 +23,53 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 
 ## [Unreleased]
 
+In short: the fixes from a review of 0.11.1.
+
+### Fixed
+- A pop-out that was minimised (Win+D, Win+M) left its DU at "waiting for the sim" until someone found the parked
+  window; the automatic pop-out could not help, as the sim opens each display only once. It is now shown again
+  where it is parked, without taking the focus. Minimised pop-outs not made by GlassLink are listed on the Setup tab.
+- An update switched "Start and stop with the simulator" and "Start with Windows" on again after the user had switched
+  them off in the tray menu: the setup program repeats the choices of the last setup. An update now leaves both, and
+  the firewall rule, as they are. (The update to this version is run by its own setup program, so it already does.)
+- A download of an update that went silent (a VPN that drops, a PC that slept) stayed at "downloading" until GlassLink
+  was restarted. After 30 s without a byte it ends with the reason, and Install can be pressed again; the check for
+  updates has the same limit.
+- The DMC ended with a bare error when Windows reserves the port (Hyper-V, WSL) or `server.host` is not an address of
+  the PC. It now says which, and what to change. With `server.host` set to one address, the tray, `--quit` and a second
+  start use that address.
+- The tray icon stayed at "all good" when a DU with only tiles was unplugged; the status page had it right.
+- A viewer that was open while its display was removed and added again kept the last picture for ever; it now connects
+  again. The DMC closes a viewer's connection properly instead of cutting it, and skips a picture whose JPEG failed.
+- The status window came up blank for good when its WebView2 process had ended (a graphics driver reset, too little
+  memory): the page is loaded again, or the window opened again.
+- config.json with a key given twice stopped the DMC with an error nobody could read; it is now treated as a broken file
+  (the last good save is used, or the message names the key). A comma too many is accepted. A broken config.json.bak is
+  said in the same words.
+- Two looks for DUs could run at once when one took longer than 2 s, and open a DU whose old connection was still being
+  closed.
+- A DU could be told what it showed before a change right after the change, for up to 2 s. The names of many displays
+  are cut between letters, not in the middle of one.
+- "Pop out missing displays now" was forgotten when the camera was busy at that moment.
+- Set up a board: an unexpected error ended the DMC with its captures open; it is now a failed job like any other.
+- A size or position with an empty value sent to the API answered an empty error 500; a DU can be forgotten by its
+  serial in capitals; the tray's two start entries show the state when the menu is opened, not when the DMC started.
+- `tools/build-release.ps1` asks the DMC that is running to stop, not the checkout's own copy, and waits for it;
+  `tools/du_multi_test.py` refuses a DU with a layout, whose display setting has no effect.
+- **[DU firmware]** A message of a type the firmware does not know was taken for a broken stream: the DU searched for
+  the next message byte by byte and could lose some. It is skipped by its length, as the protocol says.
+- **[DU firmware]** A dimming that came right after the last picture was not shown until the next picture: turning the
+  knob on a display that does not change now shows at once.
+- **[DU firmware]** A change of label or state that came while the DU drew a screen of its own could stay undrawn.
+- **[DU firmware]** A tile that cannot be decoded is reported once a second at most, not for every picture.
+- Firmware builds in a git worktree, or after a commit on the same branch, carry the right commit.
+
+### Changed
+- `capture.max_size` and the smaller pictures for phones (`?max=`) take a third to a fifth of the time they took (1024 to
+  768 pixels: 14 ms to 5 ms; 768 to 384: 4.1 ms to 0.9 ms) and no new memory per picture (it was up to 2.3 MB each).
+- The log says so when another program has the DMC's port on 127.0.0.1 (WSL does that): `http://127.0.0.1:8765/` is then
+  that program's page, `http://localhost:8765/` GlassLink's.
+
 ## [0.11.1] - 2026-10-24
 
 In short: the fixes from a full review of 0.11.0. The DMC can no longer hang when a display changes while it is

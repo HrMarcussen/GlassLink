@@ -27,6 +27,9 @@ def main() -> None:
     st = api(a.port, "/status")
     serials = [s for s, m in st["modules"].items() if m.get("alive")]
     displays = [n for n, d in st["displays"].items() if d["window"].get("hwnd")]
+    if tiled := [s[:8] for s in serials if (st["modules"][s].get("settings") or {}).get("tiles")]:
+        raise SystemExit(f"DU {', '.join(tiled)}: several displays (a layout with tiles), and for such a DU the display "
+                         "setting is not used: every round would measure the same picture. Give it one display first.")
     if len(serials) < 2:
         raise SystemExit(f"need at least two connected DUs, found {len(serials)}")
     if len(displays) < len(serials):

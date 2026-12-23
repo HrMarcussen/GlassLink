@@ -64,7 +64,8 @@ hand or by another tool do not have that mark; the Setup tab lists them and can 
 ## A display will not pop out / Learn sees no click
 
 The display is already popped out somewhere, often off-screen from an earlier session: the sim opens each display
-once. The Setup tab shows "pop-out windows not made by GlassLink" with a button to close them.
+once. The Setup tab shows "pop-out windows not made by GlassLink" with a button to close them. A pop-out of GlassLink's
+own that was minimised (Win+D minimises them all) comes back by itself within a few seconds.
 
 ## X-Plane: a ToLiss display does not get a window
 
@@ -107,6 +108,17 @@ your own for the sim PC (a hosts-file entry, a router alias) is refused.
 **What to do.** Open the page with the computer name (`http://<computer name>:8765/view/pfd`) or the PC's IP address.
 Changes (assigning a DU, Learn, settings) are taken only through `localhost` or an address, never a name: on the
 sim PC use `http://localhost:8765/` (the tray menu does).
+
+## GlassLink says it cannot start its status page, or 127.0.0.1:8765 shows another program
+
+- "Windows does not give out port 8765": Hyper-V, WSL and Docker let Windows reserve ranges of ports, and the ranges can
+  change with a restart. `netsh int ipv4 show excludedportrange protocol=tcp` lists them. Set `server.port` in
+  config.json to a port outside them.
+- "`server.host` is not an address of this PC": the PC has another address now (a router gives them out anew). Use
+  `0.0.0.0`, which listens on all of them, or give the PC a fixed address.
+- `http://127.0.0.1:8765/` shows something else while `http://localhost:8765/` is GlassLink: another program holds the port
+  on 127.0.0.1 only (WSL does, for a server that runs inside it). Both work side by side; the DMC's log names it. Use
+  `localhost`, or move one of the two to another port.
 
 ## Windows shows an old name for a DU
 

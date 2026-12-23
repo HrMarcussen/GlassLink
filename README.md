@@ -127,7 +127,7 @@ netsh advfirewall firewall set rule name="GlassLink DMC" new profile=private,pub
 
 | Key | Meaning |
 |---|---|
-| `server.port`, `server.host`, `server.allow_lan_control` | status page port; changes from other devices are refused unless `allow_lan_control` is true |
+| `server.port`, `server.host`, `server.allow_lan_control` | status page port; the address it listens on (default `0.0.0.0`: all of the PC's); changes from other devices are refused unless `allow_lan_control` is true |
 | `capture.fps`, `quality`, `subsampling` | capture limit (default 40), JPEG quality (85), `420` or `444` |
 | `capture.idle_fps`, `idle_after_s` | a display that no DU or viewer is using only takes preview pictures: `idle_fps` a second (default 1), starting `idle_after_s` seconds after its last use (default 5). Also per display |
 | `capture.max_size` | the longer side, in pixels, that pictures are scaled down to before they are sent (default 0: the display's own size). Also per display |

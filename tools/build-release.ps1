@@ -16,11 +16,13 @@ $version = (Get-Content "$root\VERSION" -Raw).Trim()
 $build = (git -C $root describe --always --dirty --abbrev=7 --exclude '*').Trim()
 $out = "$root\dist\GlassLink-$version"
 
-$running = "$root\dotnet\src\GlassLink.Dmc\bin\Release\net10.0-windows10.0.26100.0\GlassLink.exe"
 if ($Stage -ne 'package') {
-if (Get-Process GlassLink -ErrorAction SilentlyContinue) {
+# its own GlassLink.exe asks it to stop, whichever copy runs, and is waited for: PowerShell does not wait for a window program
+$running = Get-Process GlassLink -ErrorAction SilentlyContinue | Where-Object Path | Select-Object -First 1
+if ($running) {
     Write-Host "stopping the running DMC"
-    & $running --quit
+    $quit = Start-Process $running.Path '--quit' -Wait -PassThru
+    if ($quit.ExitCode) { throw "the running DMC did not stop: quit it from its tray menu" }
 }
 
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
