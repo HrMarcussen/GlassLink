@@ -23,11 +23,20 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
+In short: GlassLink moves to .NET 11, with no other change to how it works. The DUs need no update. Tested before
+release: DU1 and MSFS 2024 with the FSLabs A321, .NET 10 and .NET 11 in turn in the same flight, with the same picture
+rates and load; the automatic pop-out (three displays on the automatic retry), minimised pop-outs, stopping with the sim,
+the packaged program, and a DU update over USB. Not tested: the installer, the Fenix A320, X-Plane.
+
 ### Changed
 - GlassLink is built with .NET 11 (it was .NET 10; Microsoft supports both until November 2028). The installer contains
   it, so nothing has to be installed. Building from source needs the .NET 11 SDK, and the program is now in
   `bin\Release\net11.0-windows10.0.26100.0`: with a build of your own, switch "Start and stop with the simulator" off and
   on again in the tray menu of the new one.
+- Making pictures smaller (`capture.max_size`, viewers on phones) takes about 30 % less time than on .NET 10 (1024 to 768
+  pixels: 3.9 ms to 2.8 ms). Pictures at full size take the same time.
 
 ## [0.11.2] - 2026-12-23
 
