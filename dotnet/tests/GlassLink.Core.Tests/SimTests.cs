@@ -365,5 +365,6 @@ public class SimTests
         Assert.True(WindowMatch.From(Config("""{"client_size":[768,768]}""")).Matches(w));
         Assert.Equal((2, 52, 768, 768), WindowFinder.ClientCrop(w, 772, 822));   // a capture of the DWM frame
         Assert.Equal((9, 52, 768, 768), WindowFinder.ClientCrop(w, 782, 829));   // a capture of the window rectangle
+        Assert.Equal((0, 0, 0, 0), WindowFinder.ClientCrop(w with { Client = new Rect(-32000, -32000, -32000, -32000) }, 772, 822));   // being minimised: no picture
     }
 }

@@ -164,7 +164,7 @@ public sealed class DisplayCapture : IDisposable
 
                 if (_capture is not null && Window is not null && ShownAgain(Window.Handle, _rule))
                 {
-                    return;                                  // minimised (Win+M, Win+D): shown again, the capture goes on by itself
+                    return;                                  // minimised: shown again, the capture goes on by itself
                 }
 
                 if (_capture is not null && (Window is null || !WindowFinder.IsAlive(Window.Handle)
@@ -306,9 +306,9 @@ public sealed class DisplayCapture : IDisposable
     private int _minimised;                                  // looks in a row that found the window minimised
 
     /// <summary>
-    /// A minimised window has no picture, and the sim does not open a second pop-out for a display that has one: "show
-    /// desktop" (Win+D, Win+M) left the DUs waiting until someone found the parked window. It is shown again where it is
-    /// parked, without taking the focus. Only a window the configuration parks (a position): one the user keeps on the
+    /// A minimised window has no picture, and the sim does not open a second pop-out for a display that has one: the DU
+    /// waited until someone found the parked window. (Win+D and Win+M leave the sim's pop-outs alone, measured with MSFS
+    /// 2024: it takes a program that minimises windows.) It is shown again where it is parked, without taking the focus. Only a window the configuration parks (a position): one the user keeps on the
     /// screen is theirs to minimise. Not for ever: a window that stays minimised counts as gone after three looks.
     /// </summary>
     private bool ShownAgain(nint window, WindowRule? rule)

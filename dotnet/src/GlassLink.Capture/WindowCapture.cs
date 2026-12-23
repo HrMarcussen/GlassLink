@@ -204,6 +204,11 @@ public sealed class WindowCapture : IDisposable
         }
 
         var (x, y, w, h) = WindowFinder.ClientCrop(window, size.Width, size.Height);
+        if (w == 0)
+        {
+            return;                                          // being minimised: the whole frame, title bar and all, went to the DU
+        }
+
         // The frame is held until the work afterwards is done: with one buffer in the pool no second frame (and no second
         // call of this on another thread) can come meanwhile, which keeps the display's buffers to one writer (review
         // CAP-4). The surface is not closed (that would close the pool's own buffer), the immediate context is the

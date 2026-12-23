@@ -26,9 +26,10 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 In short: the fixes from a review of 0.11.1.
 
 ### Fixed
-- A pop-out that was minimised (Win+D, Win+M) left its DU at "waiting for the sim" until someone found the parked
+- A pop-out that another program minimised left its DU at "waiting for the sim" until someone found the parked
   window; the automatic pop-out could not help, as the sim opens each display only once. It is now shown again
   where it is parked, without taking the focus. Minimised pop-outs not made by GlassLink are listed on the Setup tab.
+- While a window was being minimised, one picture of it with its title bar and borders could go to the DU.
 - An update switched "Start and stop with the simulator" and "Start with Windows" on again after the user had switched
   them off in the tray menu: the setup program repeats the choices of the last setup. An update now leaves both, and
   the firewall rule, as they are. (The update to this version is run by its own setup program, so it already does.)

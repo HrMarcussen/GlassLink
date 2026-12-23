@@ -65,7 +65,7 @@ hand or by another tool do not have that mark; the Setup tab lists them and can 
 
 The display is already popped out somewhere, often off-screen from an earlier session: the sim opens each display
 once. The Setup tab shows "pop-out windows not made by GlassLink" with a button to close them. A pop-out of GlassLink's
-own that was minimised (Win+D minimises them all) comes back by itself within a few seconds.
+own that another program minimised comes back by itself within a few seconds. (Win+D and Win+M leave them running.)
 
 ## X-Plane: a ToLiss display does not get a window
 

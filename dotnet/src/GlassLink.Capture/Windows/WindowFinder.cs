@@ -331,12 +331,18 @@ public static class WindowFinder
     /// <summary>
     /// Where the client area lies inside a captured frame. A capture delivers either the DWM frame rectangle or the
     /// GetWindowRect rectangle (which includes the invisible resize borders); take the one whose size matches.
+    /// Width and height 0 for a window without a client area (it is being minimised): there is no picture to take.
     /// </summary>
     public static (int X, int Y, int Width, int Height) ClientCrop(WindowInfo w, int frameWidth, int frameHeight) =>
         ClientCrop(new WindowGeometry(w.Window, w.Client, w.Frame), frameWidth, frameHeight);
 
     public static (int X, int Y, int Width, int Height) ClientCrop(WindowGeometry w, int frameWidth, int frameHeight)
     {
+        if (w.Client.Width <= 0 || w.Client.Height <= 0)
+        {
+            return default;
+        }
+
         var origin = (frameWidth, frameHeight) == (w.Frame.Width, w.Frame.Height) ? w.Frame : w.Window;
         var x = Math.Max(0, w.Client.Left - origin.Left);
         var y = Math.Max(0, w.Client.Top - origin.Top);
