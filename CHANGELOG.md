@@ -23,7 +23,16 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 
 ## [Unreleased]
 
-In short: the fixes from a review of 0.11.1.
+## [0.11.2] - 2026-12-23
+
+In short: the fixes from a review of 0.11.1. A pop-out that gets minimised comes back by itself, an update keeps the
+start settings as the user left them, a download that goes silent ends with a reason, and the status window recovers
+when its browser part ends. Making pictures smaller (`capture.max_size`, viewers on phones) is 3 to 5 times faster.
+**[DU firmware]** Messages of an unknown type are skipped instead of searched, and a dimming on a display that does not
+change shows at once. Tested before release: DU1 updated over USB and streamed without a resync; MSFS 2024 with the
+FSLabs A321 (all six pop-outs on the first try, minimised and back within a second 30 times out of 30, the DMC restarted
+in flight, a moving PFD at 23 pictures/s on the DU with the sim at 29 fps and none dropped). Not tested: the dimming as
+seen on the panel, the Fenix A320, X-Plane.
 
 ### Fixed
 - A pop-out that another program minimised left its DU at "waiting for the sim" until someone found the parked
