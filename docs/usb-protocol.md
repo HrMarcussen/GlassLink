@@ -61,7 +61,7 @@ offset  size  field
 | 0x09 | SET_MODE | none | HDMI mode: 0 = 768x768, 1 = 1024x768, 2 = 800x600, 3 = 1280x720, 4 = 1920x1080 at 30 Hz (two DSI lanes carry no more; one frame buffer) | The DU stores the mode and restarts into it (about 3 s); INFO reports it as `mode`. For a DU on an ordinary HDMI screen. A frame smaller than the screen is centred, a larger one refused. |
 | 0x0A | SET_LAYOUT | tiles, 8 bytes each: uint16 LE x, y, w, h (up to 6) | bit 0 = show test cards | A screen with several displays on it: the DU keeps the layout in RAM (the host sends it after every INFO), clears the screen and then takes TILE messages. With bit 0 set every tile is drawn as a test card (bright border, number, size) for lining the tiles up with a panel's cutouts; TILEs are kept but not drawn meanwhile. An empty payload ends tile mode. INFO reports `tiles` (the count) and `caps` containing `tiles`. Tile sizes (and so the displays' `client_size`) are multiples of 16: the DU's hardware JPEG decoder writes whole 16 x 16 blocks of a 4:2:0 picture and refuses other sizes (found 22 Sept 2026, #15); positions are free. A DU whose `caps` contain `band` (0.6.0) decodes a picture as wide as its screen straight into the frame buffer, so the DMC sends all tiles of such a DU as one layout tile covering the rows they use, full width, with the displays side by side on black (a "band"); test cards stay per tile. |
 | 0x0B | TILE | JPEG | tile index | A frame for one tile of the layout, centred in its rectangle; the rest of the screen is untouched. Same flow control as FRAME (one in flight, READY after it). A tile costs what a frame of its own size costs, whatever the screen size: two 640x640 tiles on a 1280x720 screen run at 48 tiles/s in total, four 432x432 at 77/s (measured 22 Sept 2026). |
-| 0x0C | BYE | none | 0 | (0.7) The DMC is quitting: the DU shows "Waiting for the DMC" at once and forgets the pictures of the session. Older firmware skips it as unknown. |
+| 0x0C | BYE | none | 0 | (0.7) The DMC is quitting: the DU shows "Waiting for the DMC" at once and forgets the pictures of the session. Older firmware does not know it (section 6, unknown types). |
 | 0x10 | OTA_BEGIN | none | total image size | Start a firmware update. The DU erases the inactive slot, shows an "UPDATING FIRMWARE" banner, ignores FRAMEs, and answers OTA_PROGRESS 0 (or OTA_RESULT 1). |
 | 0x11 | OTA_DATA | firmware chunk (the DMC uses 32 KiB) | offset of this chunk | Must arrive in order. Answered with OTA_PROGRESS = bytes written so far; the host sends the next chunk only then (stop and wait, because flash writes block the DU). |
 | 0x12 | OTA_END | none | CRC32 of the image (zlib) | The DU checks size and CRC, lets ESP-IDF validate the image, selects the new slot, answers OTA_RESULT and reboots if it was 0. The new image confirms itself once it has shown a picture or tile, the host started an update or asked for a restart, or it ran a minute with a host; a restart before that rolls back. |
@@ -112,9 +112,12 @@ offset  size  field
    one picture as wide as the panel with the displays side by side, not one TILE each.
    Decode errors are reported with LOG and answered with READY so the stream continues.
    The module keeps a copy of the last frame and redraws it when an overlay (IDENT, idle screens) ends.
-   Stream resync: if a header does not validate (magic, version, known type, length), the module slides its
-   16-byte header window one byte at a time over the incoming data until one does; this recovers from a host that
-   was restarted in the middle of a message.
+   Unknown types: a message with a valid header (magic, version, length) and a type the module does not know is skipped
+   by its length and reported with LOG, so a newer host's message costs an older module nothing. Firmware up
+   to 0.11.1 takes such a header as a broken one and resyncs over it, for up to 3 s when nothing else comes.
+   Stream resync: if a header does not validate, the module slides its 16-byte header window one byte at a time over
+   the incoming data until one does (here the type must be known too, so JPEG data cannot pass for a header); this
+   recovers from a host that was restarted in the middle of a message.
 4. If no FRAME arrives, the last frame simply stays on screen (a "no signal" marker is not implemented). SET_ROTATION
    is stored but not applied yet: the panels are mounted upright.
 5. OTA: dual app partitions; the new image is written to the inactive slot, verified, and booted with rollback protection.
@@ -127,7 +130,7 @@ dimming is not implemented: a DU never says `backlight`, so no DMC sends `SET_DI
 
 For a DU whose NANO sits on a carrier board with the panel's scaler (one case, one 12 V supply per DU): the carrier
 switches the scaler's 12 V and feeds a PWM into the scaler's VR_ADC input. Protocol version stays 1. A DMC sends
-these messages only to a DU whose `caps` name them: older firmware takes an unknown type as a broken header.
+these messages only to a DU whose `caps` name them: firmware before 0.11.2 takes an unknown type as a broken header.
 
 Hardware (carrier concept v2, NANO; the FireBeetle variant may move pins): GPIO21 enables the scaler's 12 V switch,
 with a pull-down, so the panel is unpowered while the P4 is in reset, booting, crashed or running firmware that does

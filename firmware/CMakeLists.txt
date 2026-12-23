@@ -8,11 +8,18 @@ if(NOT GL_BUILD)
     set(GL_BUILD "nogit")
 endif()
 # Re-run this configure step (and with it the build id) whenever the version, the checked-out commit or the staged
-# state changes; otherwise a new commit would still build with the previous id.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-             "${CMAKE_CURRENT_LIST_DIR}/../VERSION"
-             "${CMAKE_CURRENT_LIST_DIR}/../.git/HEAD"
-             "${CMAKE_CURRENT_LIST_DIR}/../.git/index")
+# state changes; otherwise a new commit would still build with the previous id. git says where its files are (in a
+# worktree they are not under .git), and logs/HEAD changes with every commit, HEAD itself only with the branch.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../VERSION")
+foreach(GL_GIT_FILE HEAD logs/HEAD index)
+    execute_process(COMMAND git rev-parse --git-path ${GL_GIT_FILE}
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}" OUTPUT_VARIABLE GL_GIT_PATH
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    get_filename_component(GL_GIT_PATH "${GL_GIT_PATH}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+    if(EXISTS "${GL_GIT_PATH}" AND NOT IS_DIRECTORY "${GL_GIT_PATH}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GL_GIT_PATH}")
+    endif()
+endforeach()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # The vendor endpoint receives in transfers of CONFIG_TINYUSB_VENDOR_EPSIZE (16 KB) instead of one per 512-byte

@@ -89,6 +89,7 @@ static int64_t s_last_frame_us, s_ident_until_us, s_last_stats_us;
 static volatile int s_assign;           /* SET_ASSIGNED: 0 nothing assigned, 1 pictures come, 2 waiting for the sim (#81) */
 static char s_display_name[64];         /* the assigned display's name, from SET_ASSIGNED */
 static volatile int64_t s_host_us;      /* when the last message from a DMC came; 0: none in this session */
+static volatile bool s_bright_pending;  /* a brightness that came right after a picture: shown by the next one, or a redraw */
 static volatile uint32_t s_screen_gen;  /* bumped when what a screen of the DU's own shows changes: draw it again */
 #define HOST_TIMEOUT_US 6000000         /* a DMC repeats SET_ASSIGNED every 2 s */
 static struct { esp_ota_handle_t h; const esp_partition_t *part; uint32_t expected; uint32_t got; uint32_t crc;
@@ -707,7 +708,11 @@ static uint8_t *show_picture(const picture_job_t *job)
         confirm_app("a tile was shown");
     } else {
         s_dropped++;
-        send_log(2, "tile %d decode failed seq %lu: %s", i + 1, (unsigned long)h->seq, esp_err_to_name(err));
+        static int64_t last_tile_us;               /* like a whole picture above: one line a second */
+        if (esp_timer_get_time() - last_tile_us > 1000000) {
+            last_tile_us = esp_timer_get_time();
+            send_log(2, "tile %d decode failed seq %lu: %s", i + 1, (unsigned long)h->seq, esp_err_to_name(err));
+        }
     }
     return spare;
 }
@@ -751,6 +756,9 @@ static void handle_message(const xd_header_t *h, const uint8_t *payload)
             xSemaphoreTake(s_frame_mutex, portMAX_DELAY);
             redraw_last();
             xSemaphoreGive(s_frame_mutex);
+            s_bright_pending = false;
+        } else {
+            s_bright_pending = true;                /* the next picture shows it; if none comes, the screen task redraws */
         }
         break;
     case XD_T_SET_ROTATION: display_set_rotation((int)h->arg); nvs_set_int("rotation", (int)h->arg); break;
@@ -972,7 +980,7 @@ static void protocol_task(void *arg)
             }
             continue;
         }
-        if (!header_valid(&h)) {
+        if (!header_sane(&h)) {             /* a type this firmware does not know is a message all the same: skipped below */
             /* Out of step with the host (it was restarted mid-message, so the tail of an old frame is still
              * coming). Slide the 16-byte window one byte at a time until a valid header lines up; draining
              * blindly does not work because the host keeps sending while we drain. */
@@ -1090,11 +1098,15 @@ static void screen_task(void *arg)
         else if (!picture) state = 5;
         else state = 0;
         s_screen_state = state;
+        /* read before drawing: a change that comes while this draws is drawn in the next round, not taken as shown */
+        uint32_t gen = s_screen_gen, ident = s_ident_gen;
         int bright = display_get_brightness();
         int pct = s_ota.expected ? (int)((uint64_t)s_ota.got * 100 / s_ota.expected) : 0;
         bool own = state >= 2;
-        bool redraw = state != last_state || s_screen_gen != last_gen
-                      || ((state == 1 || state == 7) && s_ident_gen != last_ident)
+        bool stale = !own && s_bright_pending && now - s_last_frame_us > 100000;   /* dimmed during the last picture */
+        if (stale) s_bright_pending = false;
+        bool redraw = state != last_state || gen != last_gen || stale
+                      || ((state == 1 || state == 7) && ident != last_ident)
                       || (own && bright != last_bright)
                       || (state == 6 && pct != last_pct && now - last_pct_us > 400000);
         if (redraw) {
@@ -1133,10 +1145,11 @@ static void screen_task(void *arg)
             default: drawn = show_screen(SCREEN_IDENTIFY, 0); break;
             }
             if (own) idle_up = true;
+            if (!drawn && stale) s_bright_pending = true;
             if (drawn) {                   /* not drawn: try again next round */
                 last_state = state;
-                last_gen = s_screen_gen;
-                last_ident = s_ident_gen;
+                last_gen = gen;
+                last_ident = ident;
                 last_bright = bright;
             }
         }
