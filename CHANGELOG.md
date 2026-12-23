@@ -56,8 +56,8 @@ In short: the fixes from a review of 0.11.1.
   serial in capitals; the tray's two start entries show the state when the menu is opened, not when the DMC started.
 - `tools/build-release.ps1` asks the DMC that is running to stop, not the checkout's own copy, and waits for it;
   `tools/du_multi_test.py` refuses a DU with a layout, whose display setting has no effect.
-- **[DU firmware]** A message of a type the firmware does not know was taken for a broken stream: the DU searched for
-  the next message byte by byte and could lose some. It is skipped by its length, as the protocol says.
+- **[DU firmware]** A message of a type the firmware does not know was taken for a broken stream: the DU searched it for
+  the next message and would carry out what looked like one inside it. It is skipped by its length, as the protocol says.
 - **[DU firmware]** A dimming that came right after the last picture was not shown until the next picture: turning the
   knob on a display that does not change now shows at once.
 - **[DU firmware]** A change of label or state that came while the DU drew a screen of its own could stay undrawn.
