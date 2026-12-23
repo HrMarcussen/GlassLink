@@ -200,7 +200,7 @@ The status page uses these; they are also handy for scripts. Changes (POST, DELE
 | `docs/` | [USB protocol](docs/usb-protocol.md), [hardware](docs/hardware.md), [troubleshooting](docs/TROUBLESHOOTING.md), [design notes and findings](docs/notes.md), [panel data](docs/panel-DBC088HXN60L050A.md) |
 
 Building: `start-server.bat` builds the DMC from a checkout (every time, incrementally), copies `config.example.json`
-to `config.json` on the first run, and starts it (needs the .NET 10 SDK); the Python tools
+to `config.json` on the first run, and starts it (needs the .NET 11 SDK); the Python tools
 need Python 3.10+ and `pip install -r requirements.txt` in a venv. Every push is built and tested on GitHub
 (`.github/workflows/ci.yml`: .NET build and tests, Python compile, firmware build). Changes are listed in
 [CHANGELOG.md](CHANGELOG.md); open work is in the GitHub issues. How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md);

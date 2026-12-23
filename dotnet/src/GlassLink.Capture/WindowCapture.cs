@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using GlassLink.Capture.Windows;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -38,6 +39,15 @@ public delegate Action? PixelsHandler(CapturedPixels pixels);
 public sealed class WindowCapture : IDisposable
 {
     private static readonly Guid CaptureItemIid = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+
+    // Windows itself is asked, not its version: a property can reach an older Windows with an update. The attribute only
+    // tells the compiler (CA1416) which version the SDK names for the property.
+    [SupportedOSPlatformGuard("windows10.0.20348.0")]
+    private static bool HasBorderSetting => ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired");
+
+    [SupportedOSPlatformGuard("windows10.0.26100.0")]
+    private static bool HasUpdateInterval => ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "MinUpdateInterval");
+
     private static readonly object DeviceGate = new();
     private static ID3D11Device? _device;
     private static IDirect3DDevice? _winrtDevice;
@@ -95,7 +105,7 @@ public sealed class WindowCapture : IDisposable
             _item.Closed += OnClosed;
             _session = _pool.CreateCaptureSession(_item);
             _session.IsCursorCaptureEnabled = false;
-            if (ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired"))
+            if (HasBorderSetting)
             {
                 _session.IsBorderRequired = false;          // no yellow capture border around the window (Windows 11)
             }
@@ -120,7 +130,7 @@ public sealed class WindowCapture : IDisposable
     /// rate that is wanted.</summary>
     public void SetMaxFps(double fps)
     {
-        if (fps > 0 && ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "MinUpdateInterval"))
+        if (fps > 0 && HasUpdateInterval)
         {
             _session.MinUpdateInterval = TimeSpan.FromMilliseconds(Math.Max(1, 1000.0 / fps));
         }

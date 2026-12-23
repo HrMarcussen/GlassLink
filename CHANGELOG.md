@@ -23,6 +23,12 @@ Versions follow [Semantic Versioning](https://semver.org/) with one version for 
 
 ## [Unreleased]
 
+### Changed
+- GlassLink is built with .NET 11 (it was .NET 10; Microsoft supports both until November 2028). The installer contains
+  it, so nothing has to be installed. Building from source needs the .NET 11 SDK, and the program is now in
+  `bin\Release\net11.0-windows10.0.26100.0`: with a build of your own, switch "Start and stop with the simulator" off and
+  on again in the tray menu of the new one.
+
 ## [0.11.2] - 2026-12-23
 
 In short: the fixes from a review of 0.11.1. A pop-out that gets minimised comes back by itself, an update keeps the

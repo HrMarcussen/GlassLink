@@ -1,6 +1,6 @@
 # GlassLink DMC (.NET)
 
-`GlassLink.exe`, the DMC: a tray application with the status page in a window of its own and on port 8765. .NET 10,
+`GlassLink.exe`, the DMC: a tray application with the status page in a window of its own and on port 8765. .NET 11,
 Windows only. It serves the status page from `../web` (copied at build time). The original Python DMC was retired in
 0.8.0 (#77); git history keeps it.
 
@@ -19,7 +19,7 @@ Windows only. It serves the status page from `../web` (copied at build time). Th
 
 ```
 dotnet build GlassLink.slnx -c Release
-src/GlassLink.Dmc/bin/Release/net10.0-windows10.0.26100.0/GlassLink.exe     # or ..\start-server.bat
+src/GlassLink.Dmc/bin/Release/net11.0-windows10.0.26100.0/GlassLink.exe     # or ..\start-server.bat
 dotnet test GlassLink.slnx
 ```
 

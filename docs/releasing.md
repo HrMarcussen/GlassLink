@@ -57,7 +57,7 @@ it is and under which terms.
 
 ## Building a release on a PC
 
-`tools\build-release.ps1` builds the same files locally (unsigned): needs the .NET 10 SDK, Inno Setup 6
+`tools\build-release.ps1` builds the same files locally (unsigned): needs the .NET 11 SDK, Inno Setup 6
 (`winget install JRSoftware.InnoSetup`), the firmware built with ESP-IDF 5.5.5 (`firmware/README.md`), and
 `build-deps` cloned next to this repository (`..\build-deps`) or `SimConnect.dll` in `dotnet\lib`.
 
