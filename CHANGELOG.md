@@ -79,6 +79,7 @@ seen on the panel, the Fenix A320, X-Plane.
   768 pixels: 14 ms to 5 ms; 768 to 384: 4.1 ms to 0.9 ms) and no new memory per picture (it was up to 2.3 MB each).
 - The log says so when another program has the DMC's port on 127.0.0.1 (WSL does that): `http://127.0.0.1:8765/` is then
   that program's page, `http://localhost:8765/` GlassLink's.
+- Builds use the .NET 10 SDK also where a newer one is installed (`global.json`); GitHub's build machines now have both.
 
 ## [0.11.1] - 2026-10-24
 

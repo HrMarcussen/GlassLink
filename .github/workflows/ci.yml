@@ -32,6 +32,7 @@ jobs:
           filters: |
             dotnet:
               - 'dotnet/**'
+              - 'global.json'
               - 'web/**'
               - 'VERSION'
               - 'FIRMWARE_VERSION'
